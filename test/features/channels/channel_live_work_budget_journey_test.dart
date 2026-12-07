@@ -8,14 +8,19 @@ import 'package:buzz/features/channels/message_content/linked_message_author.dar
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -387,14 +392,20 @@ void main() {
         ['p', bob.public],
       ],
     );
-    final metadata = relay.sign(
+    NostrEvent streamMetadata(
+      String name,
+      int createdAt, {
+      bool archived = false,
+    }) => relay.sign(
       kind: 39000,
-      createdAt: baseTime,
+      createdAt: createdAt,
+      author: alice,
       tags: [
         ['d', _channelId],
-        ['name', 'general'],
+        ['name', name],
         ['t', 'stream'],
         ['public'],
+        if (archived) ['archived', 'true'],
       ],
     );
 
@@ -432,7 +443,7 @@ void main() {
 
     relay.seed([
       membership,
-      metadata,
+      streamMetadata('general', baseTime),
       otherMembership,
       otherMetadata,
       ...deleteTargets,
@@ -448,6 +459,12 @@ void main() {
           ...relay.overrides,
           savedPrefsProvider.overrideWithValue(prefs),
           appLifecycleProvider.overrideWith(_Resumed.new),
+          textOutboxSupportedProvider.overrideWithValue(true),
+          textOutboxScopeProvider.overrideWithValue((
+            communityId: 'test-community',
+            pubkey: relay.pubkey,
+          )),
+          textOutboxDirectoryProvider.overrideWith((_) async => null),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -460,6 +477,7 @@ void main() {
     expect(find.text('thread root'), findsOneWidget);
     expect(find.text('1 reply'), findsOneWidget);
     expect(find.text('untouched sibling'), findsOneWidget);
+    expect(find.byType(TextOutboxRows), findsOneWidget);
 
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ChannelDetailPage)),
@@ -506,6 +524,8 @@ void main() {
     var timelinePublishes = 0;
     var channelsPublishes = 0;
     var composeBuilds = 0;
+    var headerBuilds = 0;
+    var messageListBuilds = 0;
 
     final timelineSub = container.listen(
       channelMessagesProvider(_channelId),
@@ -525,6 +545,12 @@ void main() {
     debugOnRebuildDirtyWidget = (element, builtOnce) {
       if (element.widget is ComposeBar) {
         composeBuilds++;
+      }
+      if (element.widget is FrostedAppBar) {
+        headerBuilds++;
+      }
+      if (element.widget.key == const ValueKey('channel-message-list')) {
+        messageListBuilds++;
       }
       previousRebuildHook?.call(element, builtOnce);
     };
@@ -699,6 +725,11 @@ void main() {
         expectUntouchedRowReuse: true,
         verifyVisible: (_) {
           expect(find.text('live-msg-11'), findsOneWidget);
+          expect(
+            (headerBuilds, composeBuilds, messageListBuilds),
+            (0, 0, 1),
+            reason: 'a live flush builds the list once with no chrome builds',
+          );
         },
       ),
       (
@@ -791,6 +822,8 @@ void main() {
       timelinePublishes = 0;
       channelsPublishes = 0;
       composeBuilds = 0;
+      headerBuilds = 0;
+      messageListBuilds = 0;
 
       for (final event in scenario.buildEvents()) {
         relay.deliver(event);
@@ -870,6 +903,28 @@ void main() {
       }
       scenario.verifyVisible?.call(tester);
     }
+
+    // A published read timestamp does not dirty the conversation layout.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    headerBuilds = composeBuilds = messageListBuilds = 0;
+    final readAt = container
+        .read(readStateProvider)
+        .effectiveTimestamp(_channelId);
+    final nextReadAt = (readAt ?? liveTs) + 1;
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(_channelId, nextReadAt);
+    await tester.pump();
+    expect(
+      container.read(readStateProvider).effectiveTimestamp(_channelId),
+      nextReadAt,
+    );
+    expect(
+      (headerBuilds, composeBuilds, messageListBuilds),
+      (0, 0, 0),
+      reason: 'an ordinary channel read advances without rebuilding the page',
+    );
 
     // Composer growth rebuilds must not recompute main timeline entries or
     // membership grouping.
@@ -989,6 +1044,43 @@ void main() {
       isEmpty,
       reason: 'live replies in an open thread must not open new thread REQs',
     );
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final header = find.byKey(const ValueKey('channel-header-name'));
+    final composer = find.byType(ComposeBar);
+    expect(tester.widget<Text>(header).data, 'general');
+    expect(composer, findsOneWidget);
+
+    Future<void> refreshChannelMetadata({bool archived = false}) async {
+      relay.stored.removeWhere(
+        (event) => event.kind == 39000 && event.getTagValue('d') == _channelId,
+      );
+      relay.seed([streamMetadata('renamed', liveTs++, archived: archived)]);
+      await container.read(channelsProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+    }
+
+    await refreshChannelMetadata();
+    expect(tester.widget<Text>(header).data, 'renamed');
+    expect(tester.widget<ComposeBar>(composer).channelName, 'renamed');
+
+    await refreshChannelMetadata(archived: true);
+    expect(tester.widget<Text>(header).data, 'renamed');
+    expect(composer, findsNothing);
+    expect(
+      find.text('This conversation is archived and read-only on mobile.'),
+      findsOneWidget,
+    );
+
+    // With no composer, arrivals must not scan the timeline for the viewer's
+    // latest message, which only feeds the composer's agent prefill.
+    final ownMessageChecks = debugLatestOwnMessageChecks;
+    relay.deliver(post('arrival while read-only', liveTs++, author: bob));
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(find.text('arrival while read-only'), findsOneWidget);
+    expect(debugLatestOwnMessageChecks, ownMessageChecks);
   });
 
   testWidgets('long scroll reuses LRU-cached rows past 400 and huddle end '
