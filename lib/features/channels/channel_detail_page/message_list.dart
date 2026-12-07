@@ -78,6 +78,13 @@ class _MessageList extends HookConsumerWidget {
       () => groupMembershipTimelineEntries(entries),
       [entries],
     );
+    final slotIndexById = useMemoized(
+      () => <String, int>{
+        for (var i = 0; i < displayEntries.length; i++)
+          displayEntries[i].first.message.id: i,
+      },
+      [displayEntries],
+    );
     final readAllMessages = _useAllMessagesReader(allMessages);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
@@ -990,6 +997,24 @@ class _MessageList extends HookConsumerWidget {
           child: KeyboardDismissOnDrag(
             child: ScrollablePositionedList.builder(
               key: const ValueKey('channel-message-list'),
+              // Rows are keyed by message id; no id can equal the loader's key.
+              itemKeyBuilder: (index) {
+                final chron = displayEntries.length - 1 - index;
+                return chron < 0
+                    ? const ValueKey<int>(0)
+                    : ValueKey<String>(displayEntries[chron].first.message.id);
+              },
+              findItemIndex: (key) {
+                if (key == const ValueKey<int>(0)) {
+                  return isLoadingOlder.value || showLoadEarlier.value
+                      ? displayEntries.length
+                      : null;
+                }
+                final chron = key is ValueKey<String>
+                    ? slotIndexById[key.value]
+                    : null;
+                return chron == null ? null : displayEntries.length - 1 - chron;
+              },
               itemScrollController: itemScrollController,
               itemPositionsListener: itemPositionsListener,
               reverse: true,
