@@ -851,8 +851,11 @@ void main() {
     testWidgets('starts compact and grows to the full-width composer', (
       tester,
     ) async {
+      // An Android three-button navigation bar.
+      const navigationBar = 48.0;
       await tester.pumpWidget(
         _buildComposeBar(
+          viewPadding: const EdgeInsets.only(bottom: navigationBar),
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
           onSend:
               (
@@ -884,13 +887,14 @@ void main() {
       final compactWidth = tester
           .getSize(find.byKey(const ValueKey('composer-width-transition')))
           .width;
-      final compactPosition = tester.widget<Transform>(
-        find.byKey(const ValueKey('composer-position-transition')),
-      );
-      expect(
-        compactPosition.transform.getTranslation().y,
-        Grid.twelve + Grid.quarter,
-      );
+      // The compact composer settles toward the bottom edge, but on Android
+      // never into the navigation bar, where it would be cut off.
+      final screenBottom =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      final compactBottom = tester
+          .getRect(find.byKey(const ValueKey('composer-surface')))
+          .bottom;
+      expect(compactBottom, lessThanOrEqualTo(screenBottom - navigationBar));
 
       await _expandComposer(tester);
 
@@ -8168,10 +8172,7 @@ void main() {
       final recordingPosition = tester.widget<Transform>(
         find.byKey(const ValueKey('composer-position-transition')),
       );
-      expect(
-        recordingPosition.transform.getTranslation().y,
-        Grid.twelve + Grid.quarter,
-      );
+      expect(recordingPosition.transform.getTranslation().y, Grid.xxs);
       final composerDecoration =
           tester
                   .widget<Container>(
