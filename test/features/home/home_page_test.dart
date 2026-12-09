@@ -323,6 +323,95 @@ void main() {
     }
   });
 
+  testWidgets('Activity waits while a chat beside it is recording', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final binding = TestWidgetsFlutterBinding.instance;
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    addTearDown(
+      () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    // A wide layout's Messages header beside an open conversation pane, and
+    // an open Duo's rail.
+    for (final scenario in [
+      (size: const Size(1024, 768), rail: 0.0, ios: false),
+      (size: const Size(951, 669), rail: 76.0, ios: true),
+    ]) {
+      debugDefaultTargetPlatformOverride = scenario.ios
+          ? TargetPlatform.iOS
+          : null;
+      tester.view.physicalSize = scenario.size;
+      tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
+      tester.view.padding = tester.view.viewPadding;
+      await pumpMessages(tester, await buildHome());
+      // Stand in for staged attachments, which covering the chat keeps, and
+      // a voice note still recording, which covering it would discard.
+      var staged = true;
+      var recording = false;
+      tester
+          .widget<AdaptiveConversationPane>(
+            find.byType(AdaptiveConversationPane),
+          )
+          .controller
+          .open(
+            'sample',
+            (_) => HookBuilder(
+              builder: (context) {
+                usePinPopGuard(
+                  context,
+                  () => staged,
+                  lostWhenCovered: () => recording,
+                );
+                return const Scaffold(body: Text('Conversation'));
+              },
+            ),
+          );
+      await tester.pumpAndSettle();
+      expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      Future<void> openActivity() async {
+        if (scenario.ios) {
+          // Widget tests can't run UIKit's button action, so call the
+          // callback a native tap dispatches.
+          tester
+              .widget<IosGlassNavigationButton>(
+                find.byWidgetPredicate(
+                  (widget) =>
+                      widget is IosGlassNavigationButton &&
+                      widget.icon == IosGlassNavigationIcon.bell,
+                ),
+              )
+              .onPressed!();
+        } else {
+          await tester.tap(find.byTooltip('Activity'));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      // Staged attachments survive Activity covering the chat.
+      await openActivity();
+      expect(find.byType(ActivityPage), findsOneWidget, reason: '$scenario');
+      Navigator.of(tester.element(find.byType(ActivityPage))).pop();
+      await tester.pumpAndSettle();
+      recording = true;
+      await openActivity();
+      expect(find.byType(ActivityPage), findsNothing, reason: '$scenario');
+      expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      recording = false;
+      await openActivity();
+      expect(find.byType(ActivityPage), findsOneWidget, reason: '$scenario');
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('keyboard in a phone conversation does not rebuild Home', (
     tester,
   ) async {
