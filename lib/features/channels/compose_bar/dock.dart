@@ -16,6 +16,7 @@ class _ComposerDockFrame extends HookWidget {
   final bool forceFullWidth;
   final bool hasDraft;
   final bool mediaPickerOpen;
+  final bool reducedMotion;
   final Widget child;
 
   const _ComposerDockFrame({
@@ -23,12 +24,12 @@ class _ComposerDockFrame extends HookWidget {
     required this.forceFullWidth,
     required this.hasDraft,
     required this.mediaPickerOpen,
+    required this.reducedMotion,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final expandDock = forceFullWidth || mediaPickerOpen;
     final widthTransition = useAnimationController(
       duration: reducedMotion
@@ -39,6 +40,23 @@ class _ComposerDockFrame extends HookWidget {
           : const Duration(milliseconds: 140),
       initialValue: expandDock ? 1 : 0,
     );
+    // A draft that arrives at rest, such as an agent prefill once the
+    // members load, widens the composer instead of jumping it.
+    final draftWidth = useAnimationController(
+      duration: reducedMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      initialValue: hasDraft ? 1 : 0,
+    );
+    useEffect(() {
+      // An expanded composer is already full width: snap, don't tick.
+      if (expansionAnimation.value >= 1) {
+        draftWidth.value = hasDraft ? 1 : 0;
+      } else {
+        hasDraft ? draftWidth.forward() : draftWidth.reverse();
+      }
+      return null;
+    }, [hasDraft, reducedMotion]);
     useEffect(() {
       if (expandDock) {
         widthTransition.value = math.max(
@@ -124,6 +142,7 @@ class _ComposerDockFrame extends HookWidget {
               animation: Listenable.merge([
                 expansionAnimation,
                 widthTransition,
+                draftWidth,
               ]),
               child: child,
               builder: (context, child) {
@@ -136,6 +155,9 @@ class _ComposerDockFrame extends HookWidget {
                   1.0,
                 );
                 final compactPositionProgress = 1 - expansionProgress;
+                final draftProgress = Curves.easeOutCubic.transform(
+                  draftWidth.value,
+                );
                 return Transform.translate(
                   key: const ValueKey('composer-position-transition'),
                   offset: Offset(
@@ -147,20 +169,18 @@ class _ComposerDockFrame extends HookWidget {
                     padding: EdgeInsets.symmetric(
                       horizontal: forceFullWidth
                           ? recordingGutterDelta * compactPositionProgress
-                          : hasDraft
-                          ? 0
                           : closedComposerExtraInset *
+                                (1 - draftProgress) *
                                 (defaultTargetPlatform == TargetPlatform.android
                                     ? 1 - widthProgress
                                     : compactPositionProgress),
                     ),
                     child: FractionallySizedBox(
                       key: const ValueKey('composer-width-transition'),
-                      widthFactor: hasDraft
-                          ? 1
-                          : collapsedComposerWidthFactor +
-                                (1 - collapsedComposerWidthFactor) *
-                                    widthProgress,
+                      widthFactor:
+                          collapsedComposerWidthFactor +
+                          (1 - collapsedComposerWidthFactor) *
+                              math.max(widthProgress, draftProgress),
                       child: child,
                     ),
                   ),
