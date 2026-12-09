@@ -23,6 +23,7 @@ class _MessageList extends HookConsumerWidget {
   final String? welcomeAgent;
   final ChannelMessagesNotifier notifier;
   final bool relayHistoryReady;
+  final SavedPageCoverage savedPage;
   final bool isDm;
   final bool flat;
   final String? currentPubkey;
@@ -54,6 +55,7 @@ class _MessageList extends HookConsumerWidget {
     this.welcomeAgent,
     required this.notifier,
     required this.relayHistoryReady,
+    this.savedPage = (gapless: true, revision: null),
     required this.isDm,
     required this.flat,
     required this.currentPubkey,
@@ -676,7 +678,8 @@ class _MessageList extends HookConsumerWidget {
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
-          );
+          ) &&
+          (relayHistoryReady || _showsAllUnread(ref, readState, visible));
       // Displaying a row ends its device-local unread before it is read.
       final endCatchUp = clearCovered(visible);
       final marks = readingMarks(
@@ -704,7 +707,13 @@ class _MessageList extends HookConsumerWidget {
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
-      keys: [channelId, readingContentKey(allMessages), navigationBottomInset],
+      keys: [
+        channelId,
+        readingContentKey(allMessages),
+        navigationBottomInset,
+        relayHistoryReady,
+        savedPage,
+      ],
     );
 
     useEffect(() {
