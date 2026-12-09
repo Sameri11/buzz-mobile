@@ -90,6 +90,12 @@ final _recapSpacing = TextStyle(
   );
 }
 
+// Dark neutral 4 sits one palette step above the neutral 3 Home card.
+Color _homeMessageSurface(BuildContext context) =>
+    context.theme.brightness == Brightness.dark
+    ? const Color(0xFF232323)
+    : context.colors.surface;
+
 const _caughtUpHeadline = 'You’re all caught up.';
 TextStyle _catchUpHeading(BuildContext context) =>
     messageBodyTextStyle.copyWith(
@@ -316,7 +322,6 @@ class CatchUpPage extends HookConsumerWidget {
     cards.removeWhere((id, _) => !ids.contains(id));
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
       final anchor = cardKeys[row.id]!;
-      final strokeColor = context.colors.surface;
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -332,7 +337,9 @@ class CatchUpPage extends HookConsumerWidget {
           key: ValueKey(('card-body', row.id)),
           item: item,
           anchor: anchor,
-          strokeColor: strokeColor,
+          strokeColor: theme.brightness == Brightness.dark
+              ? colors.card
+              : context.colors.surface,
           cardColor: colors.card,
         ),
       );

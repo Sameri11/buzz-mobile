@@ -29,7 +29,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final me = ref.watch(myPubkeyProvider);
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
-        author == me ? palette.outgoing : context.colors.surface;
+        author == me ? palette.outgoing : _homeMessageSurface(context);
     Widget message(
       NostrEvent event, {
       bool opener = false,
@@ -433,7 +433,11 @@ class _UnreadReplyCount extends HookWidget {
             : '$hidden more ${hidden == 1 ? 'reply' : 'replies'}';
         return CustomPaint(
           painter: _ThreadLoopPainter(
-            Color.lerp(context.colors.surface, context.colors.onSurface, 0.08)!,
+            Color.lerp(
+              _homeMessageSurface(context),
+              context.colors.onSurface,
+              0.08,
+            )!,
             own,
             openerAvatar,
             countRow,
