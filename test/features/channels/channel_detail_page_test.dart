@@ -5199,6 +5199,113 @@ void main() {
       expect(readState.markedContexts, {'msg:$threadIdRoot': 1000});
     });
 
+    testWidgets('the thread header names its channel under a static title', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          threadReplies: const {threadIdRoot: []},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      expect(tester.widget<Text>(title).data, 'Thread');
+      expect(tester.widget<Text>(channelName).data, 'general');
+      expect(
+        tester.getTopLeft(channelName).dy,
+        greaterThan(tester.getTopLeft(title).dy),
+      );
+
+      // The title still reads "Thread" and is neither a control nor disabled.
+      final semantics = tester.ensureSemantics();
+      final node = tester.getSemantics(title);
+      expect(node.label, 'Thread');
+      final data = node.getSemanticsData();
+      expect(data.flagsCollection.isButton, isFalse);
+      expect(data.flagsCollection.isEnabled, ui.Tristate.none);
+      expect(find.bySemanticsLabel('general'), findsNothing);
+      semantics.dispose();
+    });
+
+    testWidgets('the thread header keeps slack under its two lines', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      var slackHidSubtitle = false;
+      // The band where both lines only just fit.
+      for (var scale = 1.30; scale <= 1.46; scale += 0.01) {
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root],
+            threadReplies: const {threadIdRoot: []},
+            textScaler: TextScaler.linear(scale),
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final room = tester
+            .renderObject<RenderBox>(
+              find
+                  .ancestor(of: title, matching: find.byType(LayoutBuilder))
+                  .first,
+            )
+            .constraints
+            .maxHeight;
+        final context = tester.element(title);
+        final scaler = MediaQuery.textScalerOf(context);
+        double lineHeight(TextStyle? style) =>
+            scaler.scale(style!.fontSize!) * (style.height ?? 1.2);
+        final lines =
+            lineHeight(context.textTheme.titleSmall) +
+            lineHeight(context.textTheme.bodySmall);
+        if (channelName.evaluate().isNotEmpty) {
+          expect(lines + Grid.half, lessThanOrEqualTo(room));
+        } else if (lines <= room) {
+          slackHidSubtitle = true;
+        }
+      }
+      expect(slackHidSubtitle, isTrue);
+    });
+
     testWidgets('a tall linked thread reply is read when the jump leaves it '
         'cut off', (tester) async {
       final readState = _SynchronousReadStateNotifier(
@@ -23601,12 +23708,13 @@ void main() {
       },
     );
 
-    testWidgets('short initial thread hydration remains top-anchored', (
-      tester,
-    ) async {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      try {
+    testWidgets(
+      'short initial thread hydration remains top-anchored',
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+      (tester) async {
         final rootEvent = _textMsg(
           id: threadIdThreadDashRoot,
           pubkey: 'alice',
@@ -23678,7 +23786,12 @@ void main() {
             reason:
                 'Ordinary thread entry must not expose Latest on frame $frame.',
           );
-          await tester.pump();
+          expect(
+            tester.getTopLeft(headFinder).dy,
+            closeTo(initialHeadY, 0.5),
+            reason: 'The thread root must hold still on frame $frame.',
+          );
+          await tester.pump(const Duration(milliseconds: 16));
         }
         await tester.pumpAndSettle();
 
@@ -23689,10 +23802,8 @@ void main() {
         );
         expect(tester.getTopLeft(headFinder).dy, closeTo(initialHeadY, 0.5));
         expect(find.byKey(latestButton), findsNothing);
-      } finally {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      }
-    });
+      },
+    );
 
     testWidgets(
       'slow initial hydration requests the frame that settles the latest reply',
