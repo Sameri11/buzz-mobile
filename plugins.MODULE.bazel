@@ -1,0 +1,54 @@
+plugins = use_extension("@rules_flutter_android//flutter:extensions.bzl", "flutter_plugins_ext")
+plugins.project(
+    abis = [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64",
+    ],
+    extra_artifacts = [
+        "androidx.annotation:annotation-jvm:1.9.1",
+        "androidx.datastore:datastore-android:1.1.7",
+        "androidx.datastore:datastore-core-android:1.1.7",
+        "androidx.lifecycle:lifecycle-common:2.10.0",
+        "androidx.lifecycle:lifecycle-common-jvm:2.10.0",
+        "androidx.lifecycle:lifecycle-process:2.10.0",
+        "androidx.lifecycle:lifecycle-runtime:2.10.0",
+        "androidx.lifecycle:lifecycle-runtime-android:2.10.0",
+        "androidx.lifecycle:lifecycle-viewmodel:2.6.1",
+        "androidx.navigationevent:navigationevent-android:1.0.2",
+        "androidx.savedstate:savedstate:1.2.1",
+        "com.google.android.gms:play-services-tasks:18.4.0",
+        "com.google.android.play:age-signals:0.0.4",
+        "com.google.firebase:firebase-common:23.0.0",
+        "com.google.firebase:firebase-messaging:26.0.2",
+    ],
+    maven_repo = "@flutter_maven//:pin",
+    pub = "@pub",
+)
+plugins.package(
+    name = "shared_preferences_android",
+    artifacts = ["androidx.datastore:datastore-preferences-android:1.1.7"],
+)
+plugins.package(
+    name = "mobile_scanner",
+    artifacts = ["com.google.guava:guava:33.5.0-android"],
+)
+plugins.package(
+    name = "flutter_secure_storage",
+    artifacts = ["androidx.collection:collection-jvm:1.4.2"],
+)
+plugins.package(
+    name = "sqflite_android",
+    artifacts = ["org.jetbrains:annotations:23.0.0"],
+)
+plugins.package(
+    name = "jni",
+    bzl_file = "//:android_plugin_recipes.bzl",
+)
+plugins.package(
+    name = "cronet_http",
+    bzl_file = "//:android_plugin_recipes.bzl",
+)
+use_repo(plugins, "flutter_plugins")
+
+include("//:plugin_deps.MODULE.bazel")

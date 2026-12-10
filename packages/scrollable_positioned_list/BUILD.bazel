@@ -1,0 +1,5 @@
+filegroup(
+    name = "srcs",
+    srcs = glob(["lib/**"]) + ["pubspec.yaml"],
+    visibility = ["//visibility:public"],
+)

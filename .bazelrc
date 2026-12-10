@@ -1,0 +1,9 @@
+common --enable_bzlmod
+common --repo_env=ANDROID_NDK_HOME
+build --android_platforms=@rules_android//:arm64-v8a
+build --compilation_mode=fastbuild
+build --@rules_flutter_core//flutter:mode=debug
+build --merge_android_manifest_permissions
+build --java_language_version=17 --java_runtime_version=remotejdk_17
+build --tool_java_language_version=17 --tool_java_runtime_version=remotejdk_17
+common --downloader_config=.bazelrc.android.downloader

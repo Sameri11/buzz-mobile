@@ -1,0 +1,53 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_flutter_android//flutter:defs.bzl", "flutter_android_app")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+
+kt_android_library(
+    name = "buzz_host",
+    srcs = glob([
+        "src/main/kotlin/**/*.kt",
+        "src/debug/kotlin/**/*.kt",
+    ]),
+    custom_package = "xyz.block.buzz.mobile",
+    manifest = "bazel_host_manifest.xml",
+    resource_files = glob(["src/main/res/**"]),
+    deps = [
+        ":buzz_inputs",
+        "@flutter_plugins//maven:androidx_annotation_annotation_jvm",
+        "@flutter_plugins//maven:androidx_appcompat_appcompat",
+        "@flutter_plugins//maven:androidx_browser_browser",
+        "@flutter_plugins//maven:androidx_core_core",
+        "@flutter_plugins//maven:androidx_lifecycle_lifecycle_common_jvm",
+        "@flutter_plugins//maven:androidx_lifecycle_lifecycle_process",
+        "@flutter_plugins//maven:com_google_android_gms_play_services_tasks",
+        "@flutter_plugins//maven:com_google_android_play_age_signals",
+        "@flutter_plugins//maven:com_google_firebase_firebase_common",
+        "@flutter_plugins//maven:com_google_firebase_firebase_messaging",
+    ],
+)
+
+cc_import(
+    name = "sqlite3_shared",
+    shared_library = select({
+        "@platforms//cpu:arm64": "@sqlite3_android_arm64//file",
+        "@platforms//cpu:armv7": "@sqlite3_android_arm//file",
+        "@platforms//cpu:x86_64": "@sqlite3_android_x64//file",
+    }),
+)
+
+flutter_android_app(
+    name = "buzz",
+    core = "//:core",
+    manifest_values = {
+        "applicationId": "xyz.block.buzz.mobile",
+        "minSdkVersion": "29",
+        "targetSdkVersion": "36",
+    },
+    plugins = "@flutter_plugins",
+    resource_files = [],
+    deps = [
+        ":buzz_host",
+        ":sqlite3_shared",
+        "//packages/buzz_secp256k1:buzz_secp256k1_shared",
+    ],
+)

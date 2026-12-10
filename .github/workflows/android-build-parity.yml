@@ -1,0 +1,110 @@
+name: Android build parity preflight
+
+on:
+  push:
+    branches: [buzz-android-build-parity]
+
+permissions:
+  contents: read
+
+jobs:
+  apk-correctness:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-build-parity'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        id: android-tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install \
+            'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          test -x "$sdk/build-tools/36.0.0/aapt"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Checkout frozen rules
+        id: rules
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          path: .ci-rules
+          persist-credentials: false
+      - name: Prepare dependencies and stock APK
+        id: stock
+        if: ${{ !cancelled() && steps.android-tools.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
+          scripts/ci-hermit-retry.sh ./bin/just --version
+          scripts/ci-hermit-retry.sh ./bin/cmake --version
+          just mobile-build-android 2>&1 | tee "$RUNNER_TEMP/stock-build.log"
+          cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/stock.apk"
+      - name: Prepare Linux module lock and build Bazel APK
+        id: bazel
+        if: ${{ !cancelled() && steps.android-tools.outcome == 'success' && steps.rules.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          bazel_apk=(
+            //android/app:buzz
+            '--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a'
+            -c fastbuild --@rules_flutter_core//flutter:mode=debug
+            --disk_cache= --remote_cache=
+            --noremote_accept_cached --noremote_upload_local_results
+          )
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --nobuild --lockfile_mode=update \
+            2>&1 | tee "$RUNNER_TEMP/bazel-lock-update.log"
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --lockfile_mode=error \
+            2>&1 | tee "$RUNNER_TEMP/bazel-build.log"
+          cp bazel-bin/android/app/buzz.apk "$RUNNER_TEMP/bazel.apk"
+      - name: Prove APK correctness
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' && steps.bazel.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/validate-android-build-parity.py "$RUNNER_TEMP/stock.apk" "$RUNNER_TEMP/bazel.apk" 2>&1 | tee "$RUNNER_TEMP/apk-proof.log"
+      - name: Test Android JVM units (stock)
+        if: ${{ !cancelled() && steps.stock.outcome == 'success' }}
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --console=plain
+      - name: Report APK evidence
+        if: always()
+        run: |
+          {
+            echo '### Android APK correctness evidence'
+            for f in "$RUNNER_TEMP/stock-build.log" "$RUNNER_TEMP/bazel-lock-update.log" "$RUNNER_TEMP/bazel-build.log" "$RUNNER_TEMP/apk-proof.log"; do
+              if [ -f "$f" ]; then
+                echo "<details><summary>$(basename "$f")</summary>"
+                echo
+                echo '```text'
+                tail -n 120 "$f"
+                echo '```'
+                echo '</details>'
+              fi
+            done
+            for f in "$RUNNER_TEMP/stock.apk" "$RUNNER_TEMP/bazel.apk"; do
+              [ ! -f "$f" ] || sha256sum "$f"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

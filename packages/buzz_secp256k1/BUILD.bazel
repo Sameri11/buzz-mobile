@@ -1,0 +1,41 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+filegroup(
+    name = "srcs",
+    srcs = glob([
+        "lib/**",
+        "hook/**",
+        "src/**",
+        "third_party/**",
+    ]) + ["pubspec.yaml"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "libbuzz_secp256k1.so",
+    srcs = [
+        "src/buzz_secp256k1_ecdh.c",
+        "third_party/secp256k1/src/precomputed_ecmult.c",
+        "third_party/secp256k1/src/precomputed_ecmult_gen.c",
+        "third_party/secp256k1/src/secp256k1.c",
+    ] + glob(["third_party/secp256k1/**/*.h"]),
+    copts = ["-O2"],
+    linkopts = ["-Wl,-z,max-page-size=16384"],
+    linkshared = True,
+    local_defines = [
+        "SECP256K1_DLL_EXPORT=1",
+        "ENABLE_MODULE_ECDH=1",
+        "ENABLE_MODULE_EXTRAKEYS=1",
+        "ENABLE_MODULE_SCHNORRSIG=1",
+        "ECMULT_WINDOW_SIZE=15",
+        "COMB_BLOCKS=43",
+        "COMB_TEETH=6",
+    ],
+)
+
+cc_import(
+    name = "buzz_secp256k1_shared",
+    shared_library = ":libbuzz_secp256k1.so",
+    visibility = ["//android/app:__pkg__"],
+)
