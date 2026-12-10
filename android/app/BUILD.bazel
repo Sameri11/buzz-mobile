@@ -10,7 +10,7 @@ kt_android_library(
     ]),
     custom_package = "xyz.block.buzz.mobile",
     manifest = "bazel_host_manifest.xml",
-    resource_files = glob(["src/main/res/**"]),
+    resource_files = glob(["src/main/res/**"]) + ["src/bazel/res/values/strings.xml"],
     deps = [
         ":buzz_inputs",
         "@flutter_plugins//maven:androidx_annotation_annotation_jvm",
