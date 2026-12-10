@@ -31,9 +31,13 @@ REQUIRED_NATIVE_ASSETS = {
 REQUIRED_LIBS = {"libflutter.so", "libdartjni.so", *REQUIRED_NATIVE_ASSETS.values()}
 
 
+class ParityError(Exception):
+    pass
+
+
 def require(condition, message):
     if not condition:
-        raise SystemExit(f"FAIL: {message}")
+        raise ParityError(message)
 
 
 def tool(*args):
@@ -42,9 +46,20 @@ def tool(*args):
     return result.stdout
 
 
+def verify_debug_signature(path):
+    signature = tool("apksigner", "verify", "--print-certs", str(path))
+    subjects = re.findall(r"^Signer #\d+ certificate DN: (.+)$", signature, re.M)
+    require(len(subjects) == 1 and sorted(part.strip() for part in subjects[0].split(",")) == ["C=US", "CN=Android Debug", "O=Android"],
+            f"{path}: expected one Android debug signer, got {subjects!r}")
+    return subjects[0]
+
+
 def inspect(path):
     path = pathlib.Path(path)
     require(path.is_file(), f"missing APK: {path}")
+    with path.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    print(f"{path}: SHA256={digest}; bytes={path.stat().st_size}")
     with zipfile.ZipFile(path) as apk:
         names = set(apk.namelist())
         bad = apk.testzip()
@@ -82,11 +97,8 @@ def inspect(path):
     for name in ("firebase_messaging_auto_init_enabled", "io.sentry.breadcrumbs.network-events"):
         require(re.search(rf'android:name[^\n]*="{re.escape(name)}"[^\n]*\n\s*A: android:value[^\n]*=\(type 0x12\)0x0\b', xml),
                 f"{path}: {name} is not explicitly disabled")
-    signature = tool("apksigner", "verify", "--print-certs", str(path))
-    require("Signer #1 certificate DN: CN=Android Debug, O=Android, C=US" in signature, f"{path}: not signed with an Android debug certificate")
-    with path.open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
-    print(f"{path}: SHA256={digest}; bytes={path.stat().st_size}; ABIs={','.join(EXPECTED_ABIS)}; signed/debuggable")
+    subject = verify_debug_signature(path)
+    print(f"{path}: ABIs={','.join(EXPECTED_ABIS)}; debuggable; signer={subject}")
     for abi, libs in sorted(abi_libs.items()):
         print(f"  {abi}: {', '.join(sorted(libs))}")
     permissions = set(re.findall(r"^uses-permission(?:-sdk-\d+)?: .*$", badging, re.M))
@@ -95,8 +107,17 @@ def inspect(path):
 
 
 def main():
-    require(len(sys.argv) == 3, "usage: validate-android-build-parity.py STOCK.apk BAZEL.apk")
-    stock, bazel = (inspect(path) for path in sys.argv[1:])
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: validate-android-build-parity.py STOCK.apk BAZEL.apk")
+    results = []
+    for path in sys.argv[1:]:
+        try:
+            results.append(inspect(path))
+        except ParityError as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+    if len(results) != 2:
+        raise SystemExit(1)
+    stock, bazel = results
     for label, left, right in zip(("permissions", "Flutter assets"), stock[1:], bazel[1:]):
         for side, difference in (("stock only", left - right), ("Bazel only", right - left)):
             print(f"{label} ({side}, {len(difference)}): {', '.join(sorted(difference)[:30]) or 'none'}")
