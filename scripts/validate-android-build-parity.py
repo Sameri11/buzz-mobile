@@ -29,6 +29,72 @@ REQUIRED_NATIVE_ASSETS = {
     "package:buzz_secp256k1/src/bindings.dart": "libbuzz_secp256k1.so",
 }
 REQUIRED_LIBS = {"libflutter.so", "libdartjni.so", *REQUIRED_NATIVE_ASSETS.values()}
+PROOF_SCHEMA = "android-build-parity-proof"
+PROOF_VERSION = 1
+MAX_DELTA_ITEMS = 30
+
+
+def validate_proof(value, path):
+    require(isinstance(value, dict) and set(value) == {
+        "schema", "version", "sha256", "permissions", "flutter_assets"
+    }, f"{path}: invalid proof fields")
+    require(value["schema"] == PROOF_SCHEMA and type(value["version"]) is int
+            and value["version"] == PROOF_VERSION,
+            f"{path}: unsupported proof schema or version")
+    require(isinstance(value["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]),
+            f"{path}: invalid SHA-256")
+    for field in ("permissions", "flutter_assets"):
+        inventory = value[field]
+        require(isinstance(inventory, list) and all(isinstance(item, str) for item in inventory)
+                and inventory == sorted(set(inventory)),
+                f"{path}: invalid {field} inventory")
+    return value
+
+
+def read_proof(path):
+    path = pathlib.Path(path)
+    try:
+        with path.open(encoding="utf-8") as file:
+            return validate_proof(json.load(file), path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ParityError(f"{path}: cannot read proof: {error}") from error
+
+
+def write_proof(path, result):
+    digest, permissions, assets = result
+    proof = {
+        "schema": PROOF_SCHEMA,
+        "version": PROOF_VERSION,
+        "sha256": digest,
+        "permissions": sorted(permissions),
+        "flutter_assets": sorted(assets),
+    }
+    with pathlib.Path(path).open("w", encoding="utf-8") as file:
+        json.dump(proof, file, indent=2)
+        file.write("\n")
+
+
+def compare_results(stock, bazel):
+    for label, left, right in zip(("permissions", "Flutter assets"), stock[1:], bazel[1:]):
+        for side, difference in (("stock only", left - right), ("Bazel only", right - left)):
+            shown = sorted(difference)
+            suffix = f", … ({len(shown) - MAX_DELTA_ITEMS} more)" if len(shown) > MAX_DELTA_ITEMS else ""
+            print(f"{label} ({side}, {len(shown)}): {', '.join(shown[:MAX_DELTA_ITEMS]) or 'none'}{suffix}")
+    if stock[0] != bazel[0]:
+        print("Stock and Bazel APK hashes differ; cross-engine byte equality is not required.")
+
+
+def compare_proofs(stock_path, bazel_path):
+    stock = read_proof(stock_path)
+    bazel = read_proof(bazel_path)
+    print(f"Stock SHA256={stock['sha256']}")
+    print(f"Bazel SHA256={bazel['sha256']}")
+    compare_results((
+        stock["sha256"], set(stock["permissions"]), set(stock["flutter_assets"])
+    ), (
+        bazel["sha256"], set(bazel["permissions"]), set(bazel["flutter_assets"])
+    ))
+
 
 
 class ParityError(Exception):
@@ -107,23 +173,34 @@ def inspect(path):
 
 
 def main():
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: validate-android-build-parity.py STOCK.apk BAZEL.apk")
+    args = sys.argv[1:]
+    if len(args) == 3 and args[0] == "--inspect":
+        try:
+            result = inspect(args[1])
+            write_proof(args[2], result)
+        except (ParityError, OSError) as error:
+            raise SystemExit(f"FAIL: {error}")
+        return
+    if len(args) == 3 and args[0] == "--compare":
+        try:
+            compare_proofs(args[1], args[2])
+        except ParityError as error:
+            raise SystemExit(f"FAIL: {error}")
+        return
+    if len(args) != 2:
+        raise SystemExit(
+            "usage: validate-android-build-parity.py [--inspect APK PROOF.json | "
+            "--compare STOCK_PROOF.json BAZEL_PROOF.json | STOCK.apk BAZEL.apk]"
+        )
     results = []
-    for path in sys.argv[1:]:
+    for path in args:
         try:
             results.append(inspect(path))
         except ParityError as error:
             print(f"FAIL: {error}", file=sys.stderr)
     if len(results) != 2:
         raise SystemExit(1)
-    stock, bazel = results
-    for label, left, right in zip(("permissions", "Flutter assets"), stock[1:], bazel[1:]):
-        for side, difference in (("stock only", left - right), ("Bazel only", right - left)):
-            print(f"{label} ({side}, {len(difference)}): {', '.join(sorted(difference)[:30]) or 'none'}")
-    if stock[0] != bazel[0]:
-        print("Stock and Bazel APK hashes differ; cross-engine byte equality is not required.")
-
+    compare_results(*results)
 
 if __name__ == "__main__":
     main()
