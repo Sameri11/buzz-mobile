@@ -341,15 +341,14 @@ class _ThreadDetailView extends HookConsumerWidget {
         return false;
       }
       if (!viewportHeight().isFinite || viewportHeight() <= 0) return false;
-      final trailingBoundary =
-          1 - ((Grid.xs + bottomObstruction()) / viewportHeight()) + 0.001;
+      final boundary = _tailBoundary(bottomObstruction(), viewportHeight());
       final lastMessageIndex = _threadTailIndex(replies.length);
       var tailItemIsLaidOut = false;
       var tailItemIsVisible = false;
       for (final item in itemPositionsListener.itemPositions.value) {
         if (item.index != lastMessageIndex) continue;
         tailItemIsLaidOut = true;
-        tailItemIsVisible = item.itemTrailingEdge <= trailingBoundary;
+        tailItemIsVisible = item.itemTrailingEdge <= boundary;
         break;
       }
       final position = activeThreadScrollPosition.value;
@@ -807,7 +806,8 @@ class _ThreadDetailView extends HookConsumerWidget {
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == tailIndex &&
-                position.itemTrailingEdge <= bottomEdge,
+                position.itemTrailingEdge <=
+                    _tailBoundary(bottomObstruction(), viewportHeight()),
           );
       final isDm =
           ref.read(channelsProvider.notifier).channelById(channelId)?.isDm ??
