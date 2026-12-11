@@ -19,6 +19,13 @@ inputs:
   cache-token:
     description: Bazel remote-cache credential for reads and writes.
     required: true
+  stage:
+    description: Build stage (seed or warm).
+    required: false
+    default: warm
+  kernel-compression:
+    description: Optional Bazel kernel compression selector (stored or deflated).
+    required: false
 runs:
   using: composite
   steps:
@@ -36,6 +43,10 @@ runs:
         print(f"app_sha={data['app_sha']}")
         print(f"rules_sha={data['rules_sha']}")
         PY
+    - name: Remove prior app checkout and build state
+      if: inputs.kernel-compression != ''
+      shell: bash
+      run: rm -rf app
     - name: Checkout frozen Buzz stock app
       if: inputs.engine == 'stock'
       uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -95,6 +106,11 @@ runs:
         (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
         chmod +x "$RUNNER_TEMP/bazelisk"
         echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+    - name: Bootstrap the pinned Bazel before timing
+      if: inputs.kernel-compression != ''
+      working-directory: app
+      shell: bash
+      run: bazelisk --version
     - name: Start exact stock restore timer
       if: inputs.engine == 'stock'
       shell: bash
@@ -157,6 +173,8 @@ runs:
       shell: bash
       env:
         ENGINE: ${{ inputs.engine }}
+        STAGE: ${{ inputs.stage }}
+        KERNEL_COMPRESSION: ${{ inputs.kernel-compression }}
         PROOF: ${{ inputs.proof }}
         DIAGNOSTICS: ${{ inputs.diagnostics }}
       run: |
@@ -166,7 +184,10 @@ runs:
           bazel) app=app ;;
           *) echo 'Unsupported engine' >&2; exit 2 ;;
         esac
-        args=(--engine "$ENGINE" --stage warm --app "$app" --output "$PROOF" --diagnostics "$DIAGNOSTICS")
+        args=(--engine "$ENGINE" --stage "$STAGE" --app "$app" --output "$PROOF" --diagnostics "$DIAGNOSTICS")
+        if [[ -n "$KERNEL_COMPRESSION" ]]; then
+          args+=(--kernel-compression "$KERNEL_COMPRESSION")
+        fi
         python3 scripts/run-android-single-abi.py "${args[@]}"
         if [[ "$ENGINE" == stock ]]; then
           python3 - "$PROOF" "$RUNNER_TEMP/stock-restore-seconds" "$RUNNER_TEMP/stock-prep-seconds" <<'PY'

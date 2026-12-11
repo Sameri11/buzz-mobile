@@ -1,0 +1,105 @@
+name: Android kernel compression benchmark
+
+on:
+  workflow_call:
+    secrets:
+      BAZEL_CACHE_HOST:
+        required: true
+      BAZEL_CACHE_PROJECT_ID:
+        required: true
+      BAZEL_CACHE_TOKEN_RW:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  seed:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-kernel-compression'
+    strategy:
+      fail-fast: false
+      matrix:
+        compression: [stored, deflated]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prepare seed evidence
+        run: mkdir -p "$RUNNER_TEMP/kernel-seed"
+      - name: Seed Bazel kernel variant
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          stage: seed
+          kernel-compression: ${{ matrix.compression }}
+          proof: ${{ runner.temp }}/kernel-seed/seed.json
+          diagnostics: ${{ runner.temp }}/kernel-seed/diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: buzz-kernel-seed-${{ github.run_attempt }}-${{ matrix.compression }}
+          path: ${{ runner.temp }}/kernel-seed
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  first-block:
+    needs: seed
+    uses: ./.github/workflows/android-kernel-compression-block.yml
+    with:
+      block: 1
+    secrets:
+      BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+      BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+
+  remaining-blocks:
+    needs: first-block
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [2, 3, 4]
+    uses: ./.github/workflows/android-kernel-compression-block.yml
+    with:
+      block: ${{ matrix.block }}
+    secrets:
+      BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+      BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+
+  report:
+    needs: [first-block, remaining-blocks]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: buzz-kernel-block-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/kernel-blocks
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: buzz-kernel-seed-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/kernel-seeds
+      - name: Report kernel compression results
+        run: |
+          set -euo pipefail
+          python3 scripts/report-android-kernel-compression.py report "$RUNNER_TEMP/kernel-blocks" "$RUNNER_TEMP/kernel-seeds" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: buzz-kernel-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report.md
+          if-no-files-found: error
+          retention-days: 7
