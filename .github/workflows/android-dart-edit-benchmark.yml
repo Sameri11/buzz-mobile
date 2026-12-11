@@ -2,14 +2,14 @@ name: Android warm Dart-edit benchmark
 
 on:
   push:
-    branches: [buzz-android-edit-benchmark]
+    branches: [buzz-android-edit-benchmark, buzz-android-repository-cache]
 
 permissions:
   contents: read
 
 jobs:
   preflight:
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
+    if: github.repository == 'Sameri11/buzz-mobile' && (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-repository-cache')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -88,6 +88,7 @@ jobs:
           compression-level: 0
 
   seed-stock:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
     needs: preflight
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -372,6 +373,21 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/android-apk-profile.yml
+    with:
+      app-ref: 392040e19274147d98c48db4b700c1fe8dff07ac
+      rules-ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+    secrets:
+      cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+      cache-project-id: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+
+  repository-cache:
+    needs: [preflight, seed-bazel]
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-repository-cache' && needs.preflight.result == 'success' && needs.seed-bazel.result == 'success'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-repository-cache.yml
     with:
       app-ref: 392040e19274147d98c48db4b700c1fe8dff07ac
       rules-ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
