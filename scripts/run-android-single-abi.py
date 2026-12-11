@@ -62,29 +62,51 @@ def apk_proof(apk, *, entry_hashes=None):
             "apk_bytes": apk.stat().st_size, "permissions": sorted(permissions), "flutter_assets": sorted(assets)}
 
 
-def measure(app, engine, stage, runner_temp):
+def collect_diagnostics(apk, output, *, profile=None, bep=None):
+    command = ["python3", str(ROOT / "scripts/collect-android-matched-diagnostics.py"),
+               "--apk", str(apk), "--output", str(output)]
+    if profile is not None:
+        command += ["--profile", str(profile)]
+    if bep is not None:
+        command += ["--bep", str(bep)]
+    subprocess.run(command, check=True)
+
+def measure(app, engine, stage, runner_temp, diagnostics=None):
     if engine == "stock":
         start = time.monotonic()
         build_seconds = stock_command(app)
         entry_hashes = {}
-        proof = apk_proof(app / "build/app/outputs/flutter-apk/app-debug.apk", entry_hashes=entry_hashes)
-        return {**proof, "build_seconds": build_seconds, "validated_seconds": time.monotonic() - start,
+        apk = app / "build/app/outputs/flutter-apk/app-debug.apk"
+        proof = apk_proof(apk, entry_hashes=entry_hashes)
+        validated_seconds = time.monotonic() - start
+        if diagnostics is not None:
+            collect_diagnostics(apk, diagnostics)
+        return {**proof, "build_seconds": build_seconds, "validated_seconds": validated_seconds,
                 "remote_action_hits": None, "unsigned_entries": entry_hashes}
 
     cache_ops = runpy.run_path(str(ROOT / "scripts/run-android-repository-cache.py"))
     with tempfile.TemporaryDirectory(prefix="single-abi-bazel-", dir=runner_temp) as scratch:
         root = pathlib.Path(scratch)
         output_base, repo_cache = root / "output", root / "repositories"
-        command = WARM["bazel_command"](runner_temp, seed=stage == "seed", output_base=output_base,
-                                       repository_cache=repo_cache, android_platforms=f"@rules_android//:{ABI}")
+        profile = root / "matched-bazel-profile.json.gz" if diagnostics is not None else None
+        bep = root / "matched-bazel-bep.json" if diagnostics is not None else None
+        command = WARM["bazel_command"](runner_temp, seed=stage == "seed", profile=profile,
+                                       output_base=output_base, repository_cache=repo_cache,
+                                       android_platforms=f"@rules_android//:{ABI}")
+        if bep is not None:
+            command += [f"--build_event_json_file={bep}", "--remote_download_outputs=toplevel"]
         try:
             start = time.monotonic()
             build_seconds, hits = WARM["run_bazel"](command, cwd=app)
             print(f"Bazel remote action hits: {hits}", flush=True)
             if (stage == "warm") != (hits > 0):
                 raise SystemExit(f"Unexpected remote action cache reuse for {stage}")
-            proof = apk_proof(app / "bazel-bin/android/app/buzz.apk")
-            return {**proof, "build_seconds": build_seconds, "validated_seconds": time.monotonic() - start,
+            apk = app / "bazel-bin/android/app/buzz.apk"
+            proof = apk_proof(apk)
+            validated_seconds = time.monotonic() - start
+            if diagnostics is not None:
+                collect_diagnostics(apk, diagnostics, profile=profile, bep=bep)
+            return {**proof, "build_seconds": build_seconds, "validated_seconds": validated_seconds,
                     "remote_action_hits": hits}
         finally:
             cache_ops["reset_output_base"](app, output_base)
@@ -98,6 +120,7 @@ def main():
     parser.add_argument("--stage", choices=("seed", "warm"), required=True)
     parser.add_argument("--app", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--diagnostics", type=pathlib.Path)
     args = parser.parse_args()
     app = args.app.resolve()
     runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
@@ -106,7 +129,7 @@ def main():
     if args.engine == "bazel":
         check_revision(app / ".ci-rules", inputs["rules_sha"])
 
-    proof = measure(app, args.engine, args.stage, runner_temp)
+    proof = measure(app, args.engine, args.stage, runner_temp, args.diagnostics)
     proof.update(run_id=int(os.environ["GITHUB_RUN_ID"]), attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
                  engine=args.engine, stage=args.stage, abi=ABI, app_sha=inputs["app_sha"], rules_sha=inputs["rules_sha"],
                  image=f"{os.environ['ImageOS']}/{os.environ['ImageVersion']}", cpus=os.cpu_count(),

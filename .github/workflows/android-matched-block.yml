@@ -1,0 +1,87 @@
+name: Matched Android runner block
+
+on:
+  workflow_call:
+    inputs:
+      block:
+        description: Balanced run order (1–4)
+        type: number
+        required: true
+    secrets:
+      BAZEL_CACHE_HOST:
+        required: true
+      BAZEL_CACHE_PROJECT_ID:
+        required: true
+      BAZEL_CACHE_TOKEN_RW:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-smooth-android-warm'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      BLOCK: ${{ inputs.block }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Freeze order and runner identity
+        id: plan
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          evidence="$RUNNER_TEMP/matched-block"
+          echo "EVIDENCE=$evidence" >> "$GITHUB_ENV"
+          python3 scripts/report-android-matched-warm.py plan "$BLOCK" "$evidence" >> "$GITHUB_OUTPUT"
+      - name: Measure first workload
+        uses: ./.github/actions/matched-android-leg
+        with:
+          leg: ${{ steps.plan.outputs.leg1 }}
+          evidence: ${{ env.EVIDENCE }}
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure second workload
+        uses: ./.github/actions/matched-android-leg
+        with:
+          leg: ${{ steps.plan.outputs.leg2 }}
+          evidence: ${{ env.EVIDENCE }}
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure third workload
+        uses: ./.github/actions/matched-android-leg
+        with:
+          leg: ${{ steps.plan.outputs.leg3 }}
+          evidence: ${{ env.EVIDENCE }}
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure fourth workload
+        uses: ./.github/actions/matched-android-leg
+        with:
+          leg: ${{ steps.plan.outputs.leg4 }}
+          evidence: ${{ env.EVIDENCE }}
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Download the current run's seed proofs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: '*-seed-*'
+          path: ${{ runner.temp }}/matched-seeds
+      - name: Validate all four legs against their seeds
+        run: |
+          python3 scripts/report-android-matched-warm.py block "$BLOCK" "$EVIDENCE" "$RUNNER_TEMP/matched-seeds" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: android-matched-block-${{ github.run_attempt }}-${{ inputs.block }}
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 7

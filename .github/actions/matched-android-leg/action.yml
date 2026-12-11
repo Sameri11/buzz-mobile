@@ -1,0 +1,41 @@
+name: Matched Android benchmark leg
+description: Run one warm debug APK workload in the matched job
+inputs:
+  leg:
+    description: Frozen app and engine, joined by a hyphen
+    required: true
+  evidence:
+    description: Absolute evidence directory
+    required: true
+  cache-host:
+    description: Bazel remote cache host
+    required: true
+  cache-project:
+    description: Bazel remote cache project
+    required: true
+  cache-token:
+    description: Bazel remote cache credential
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build and validate Buzz
+      if: startsWith(inputs.leg, 'buzz-')
+      uses: ./.github/actions/matched-buzz-android
+      with:
+        engine: ${{ endsWith(inputs.leg, '-bazel') && 'bazel' || 'stock' }}
+        proof: ${{ inputs.evidence }}/${{ inputs.leg }}.json
+        diagnostics: ${{ inputs.evidence }}/${{ inputs.leg }}-diagnostics.json
+        cache-host: ${{ inputs.cache-host }}
+        cache-project: ${{ inputs.cache-project }}
+        cache-token: ${{ inputs.cache-token }}
+    - name: Build and validate Smooth
+      if: startsWith(inputs.leg, 'smooth-')
+      uses: ./.github/actions/matched-smooth-android
+      with:
+        engine: ${{ endsWith(inputs.leg, '-bazel') && 'bazel' || 'stock' }}
+        proof: ${{ inputs.evidence }}/${{ inputs.leg }}.json
+        diagnostics: ${{ inputs.evidence }}/${{ inputs.leg }}-diagnostics.json
+        cache-host: ${{ inputs.cache-host }}
+        cache-project: ${{ inputs.cache-project }}
+        cache-token: ${{ inputs.cache-token }}

@@ -2,14 +2,14 @@ name: Android warm Dart-edit benchmark
 
 on:
   push:
-    branches: [buzz-android-edit-benchmark, buzz-android-repository-cache, buzz-android-single-abi]
+    branches: [buzz-android-edit-benchmark, buzz-android-repository-cache, buzz-android-single-abi, buzz-smooth-android-warm]
 
 permissions:
   contents: read
 
 jobs:
   preflight:
-    if: github.repository == 'Sameri11/buzz-mobile' && (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-repository-cache' || github.ref == 'refs/heads/buzz-android-single-abi')
+    if: github.repository == 'Sameri11/buzz-mobile' && (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-repository-cache' || github.ref == 'refs/heads/buzz-android-single-abi' || github.ref == 'refs/heads/buzz-smooth-android-warm')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -90,12 +90,12 @@ jobs:
           compression-level: 0
 
   seed-stock:
-    if: github.repository == 'Sameri11/buzz-mobile' && (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-single-abi')
+    if: github.repository == 'Sameri11/buzz-mobile' && (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-single-abi' || github.ref == 'refs/heads/buzz-smooth-android-warm')
     needs: preflight
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
-      STOCK_APP_DIR: ${{ github.ref_name == 'buzz-android-single-abi' && 'stock-app' || 'app' }}
+      STOCK_APP_DIR: ${{ (github.ref_name == 'buzz-android-single-abi' || github.ref_name == 'buzz-smooth-android-warm') && 'stock-app' || 'app' }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -134,7 +134,7 @@ jobs:
         working-directory: ${{ env.STOCK_APP_DIR }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/heads/buzz-android-single-abi ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/buzz-android-single-abi || "$GITHUB_REF" == refs/heads/buzz-smooth-android-warm ]]; then
             python3 ../scripts/run-android-single-abi.py --engine stock --stage seed --app . --output "$RUNNER_TEMP/seed-stock.json"
           else
             just mobile-build-android
@@ -149,7 +149,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.ref == 'refs/heads/buzz-android-single-abi'
+        if: github.ref == 'refs/heads/buzz-android-single-abi' || github.ref == 'refs/heads/buzz-smooth-android-warm'
         with:
           name: buzz-single-abi-seed-stock
           path: ${{ runner.temp }}/seed-stock.json
@@ -158,6 +158,7 @@ jobs:
           compression-level: 0
 
   seed-bazel:
+    if: github.repository == 'Sameri11/buzz-mobile' && (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-repository-cache' || github.ref == 'refs/heads/buzz-android-single-abi' || github.ref == 'refs/heads/buzz-smooth-android-warm')
     needs: preflight
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -226,7 +227,7 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"' EXIT
-          if [[ "$GITHUB_REF" == refs/heads/buzz-android-single-abi ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/buzz-android-single-abi || "$GITHUB_REF" == refs/heads/buzz-smooth-android-warm ]]; then
             python3 ../scripts/run-android-single-abi.py --engine bazel --stage seed --app . --output "$RUNNER_TEMP/seed-bazel.json"
           else
             python3 ../scripts/run-android-warm-benchmark.py build --engine bazel --seed
@@ -236,14 +237,13 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.ref == 'refs/heads/buzz-android-single-abi'
+        if: github.ref == 'refs/heads/buzz-android-single-abi' || github.ref == 'refs/heads/buzz-smooth-android-warm'
         with:
           name: buzz-single-abi-seed-bazel
           path: ${{ runner.temp }}/seed-bazel.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-
   edit-row:
     needs: [preflight, seed-stock, seed-bazel]
     if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
@@ -472,6 +472,28 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/android-single-abi.yml
+    secrets:
+      BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+      BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+  smooth-seeds:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-smooth-android-warm'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-smooth-seeds.yml
+    secrets:
+      BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+      BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+
+  matched-warm:
+    needs: [preflight, seed-stock, seed-bazel, smooth-seeds]
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-smooth-android-warm'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-matched-warm.yml
     secrets:
       BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
       BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}

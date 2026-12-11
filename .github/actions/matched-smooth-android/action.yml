@@ -1,0 +1,243 @@
+name: Matched Smooth Android leg
+description: Build and prove one frozen Smooth Android APK leg
+inputs:
+  engine:
+    description: stock or bazel
+    required: true
+  stage:
+    description: seed or warm
+    required: false
+    default: warm
+  proof:
+    description: Absolute proof JSON path
+    required: true
+  diagnostics:
+    description: Absolute diagnostics JSON path
+    required: true
+  cache-host:
+    description: Bazel remote cache host
+    required: true
+  cache-project:
+    description: Bazel remote cache project
+    required: true
+  cache-token:
+    description: Bazel remote cache credential
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Read frozen Smooth revisions
+      id: revisions
+      shell: bash
+      run: |
+        python3 - <<'PY' >> "$GITHUB_OUTPUT"
+        import json
+        for key,value in json.load(open('.github/android-matched-smooth-inputs.json')).items():
+            print(f'{key}={value}')
+        PY
+    - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        repository: Sameri11/smooth-app
+        ref: ${{ steps.revisions.outputs.app_sha }}
+        path: app-smooth-${{ inputs.engine }}
+        persist-credentials: false
+    - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        repository: Sameri11/smooth-app
+        ref: ${{ steps.revisions.outputs.harness_sha }}
+        path: benchmark-source-smooth-${{ inputs.engine }}
+        persist-credentials: false
+    - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        repository: Sameri11/rules_flutter
+        ref: ${{ steps.revisions.outputs.rules_sha }}
+        path: app-smooth-${{ inputs.engine }}/.ci-rules
+        persist-credentials: false
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: smooth-matched-module-lock-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/smooth-${{ inputs.engine }}/smooth-module-lock
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      if: inputs.engine == 'bazel' && inputs.stage == 'warm'
+      with:
+        name: smooth-matched-seed-bazel
+        path: ${{ runner.temp }}/smooth-${{ inputs.engine }}/smooth-seed
+    - name: Install pinned tools and Android SDK
+      shell: bash
+      env:
+        ENGINE: ${{ inputs.engine }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/smooth-$ENGINE"
+        mkdir -p "$work/cache-state/pub" "$work/cache-state/bazelisk" "$work/apk-timing/home/.android" "$work/android-sdk"
+        flutter_version="$(python3 -c 'import json; print(json.load(open("app-smooth-"+__import__("os").environ["ENGINE"]+"/.fvmrc"))["flutter"])')"
+        curl --fail --location --retry 3 --output "$work/releases_linux.json" https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json
+        release="$(jq -er --arg version "$flutter_version" '.releases[] | select(.version == $version and .channel == "stable") | [.archive,.sha256] | @tsv' "$work/releases_linux.json")"
+        IFS=$'\t' read -r archive sha256 <<< "$release"
+        curl --fail --location --retry 3 --output "$work/flutter.tar.xz" "https://storage.googleapis.com/flutter_infra_release/releases/$archive"
+        echo "$sha256  $work/flutter.tar.xz" | sha256sum --check
+        tar -xJf "$work/flutter.tar.xz" -C "$work"
+        rm "$work/flutter.tar.xz"
+        curl --fail --location --retry 3 --output "$work/bazel" https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-amd64
+        echo "5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992  $work/bazel" | sha256sum --check
+        chmod +x "$work/bazel"
+        mkdir -p "$work/android-sdk"
+        global_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+        if [[ -d "$global_sdk/licenses" ]]; then
+          cp -R "$global_sdk/licenses" "$work/android-sdk/"
+        fi
+        HOME="$work/apk-timing/home" ANDROID_USER_HOME="$work/apk-timing/home/.android" \
+          FLUTTER_ROOT="$work/flutter" PUB_CACHE="$work/cache-state/pub" ANDROID_HOME="$global_sdk" \
+          "$work/flutter/bin/flutter" precache --android
+        extension="$work/flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
+        ndk="$(python3 -c 'import pathlib,re,sys; print(re.search(r"val ndkVersion: String = \"([^\"]+)\"", pathlib.Path(sys.argv[1]).read_text()).group(1))' "$extension")"
+        api="$(python3 -c 'import pathlib,re,sys; print(re.search(r"val compileSdkVersion: Int = (\d+)", pathlib.Path(sys.argv[1]).read_text()).group(1))' "$extension")"
+        HOME="$work/apk-timing/home" ANDROID_USER_HOME="$work/apk-timing/home/.android" \
+          "$global_sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$work/android-sdk" \
+            "platform-tools" "platforms;android-$api" "build-tools;$api.0.0" "ndk;$ndk"
+        {
+          echo "export ANDROID_HOME=$work/android-sdk"
+          echo "export ANDROID_SDK_ROOT=$work/android-sdk"
+          echo "export ANDROID_NDK_HOME=$work/android-sdk/ndk/$ndk"
+          echo "export APK_TREE_BUILD_TOOLS=$work/android-sdk/build-tools/$api.0.0"
+        } > "$work/toolchain.env"
+    - name: Load lock and prepare isolated timing state
+      shell: bash
+      env:
+        ENGINE: ${{ inputs.engine }}
+        STAGE: ${{ inputs.stage }}
+        HARNESS_SHA: ${{ steps.revisions.outputs.harness_sha }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/smooth-$ENGINE"
+        app="$GITHUB_WORKSPACE/app-smooth-$ENGINE"
+        harness="$GITHUB_WORKSPACE/benchmark-source-smooth-$ENGINE"
+        source "$work/toolchain.env"
+        readarray -t lock_values < <(python3 - "$work/smooth-module-lock/lock.json" <<'PY'
+        import json,sys
+        d=json.load(open(sys.argv[1]))
+        print(d['module_lock'])
+        print(json.dumps(d['lock_metadata'],separators=(',',':')))
+        PY
+        )
+        if [[ "$ENGINE" == bazel && "$STAGE" == warm ]]; then
+          seed_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["apk_sha256"])' "$work/smooth-seed/seed-bazel.json")"
+          export APK_SEED_PROOF="$((GITHUB_RUN_ID + 1000000000000))/$GITHUB_RUN_ATTEMPT/$HARNESS_SHA/cold/$seed_sha"
+        fi
+        scenario=cold
+        [[ "$STAGE" == warm ]] && scenario=warm
+        env RUNNER_TEMP="$work" APK_APP_ROOT="$app" SMOOTH_HARNESS_ROOT="$harness" \
+          FLUTTER_ROOT="$work/flutter" PUB_CACHE="$work/cache-state/pub" BAZELISK_HOME="$work/cache-state/bazelisk" \
+          APK_MODULE_LOCK_B64="${lock_values[0]}" APK_LOCK_METADATA="${lock_values[1]}" RULES_SHA="${{ steps.revisions.outputs.rules_sha }}" \
+          JAVA_HOME="$JAVA_HOME_17_X64" APK_BAZEL_JOBS=128 \
+          GITHUB_SHA="$HARNESS_SHA" GITHUB_RUN_ID="$((GITHUB_RUN_ID + 1000000000000))" \
+          python3 scripts/run-smooth-frozen-timing.py prepare --engine "$ENGINE" --scenario "$scenario"
+    - name: Start exact stock restore clock
+      if: inputs.engine == 'stock' && inputs.stage == 'warm'
+      shell: bash
+      run: date +%s.%N > "$RUNNER_TEMP/smooth-stock/stock-restore-start"
+    - name: Restore exact stock seed snapshot
+      if: inputs.engine == 'stock' && inputs.stage == 'warm'
+      id: stock-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/smooth-stock/apk-timing-cache
+        key: apk-current-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-stock-cold
+        fail-on-cache-miss: true
+    - name: Restore stock cache contents
+      if: inputs.engine == 'stock' && inputs.stage == 'warm'
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.stock-cache.outputs.cache-hit }}
+        MATCHED_KEY: ${{ steps.stock-cache.outputs.cache-matched-key }}
+        EXPECTED_KEY: apk-current-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-stock-cold
+      run: |
+        set -euo pipefail
+        test "$CACHE_HIT" = true
+        test "$MATCHED_KEY" = "$EXPECTED_KEY"
+        work="$RUNNER_TEMP/smooth-stock"
+        # The preparation step may have pre-cached Flutter; exact restore must be the only seeded state.
+        rm -rf "$work/flutter" "$work/cache-state/pub" "$work/apk-timing/home/.gradle" "$work/apk-timing/home/.android/debug.keystore"
+        mkdir -p "$work/cache-state" "$work/apk-timing/home/.android"
+        env RUNNER_TEMP="$work" APK_APP_ROOT="$GITHUB_WORKSPACE/app-smooth-stock" \
+          SMOOTH_HARNESS_ROOT="$GITHUB_WORKSPACE/benchmark-source-smooth-stock" \
+          python3 benchmark-source-smooth-stock/ci/benchmark/timing_cache.py restore --engine stock --scenario warm
+    - name: Record exact stock restore duration
+      if: inputs.engine == 'stock' && inputs.stage == 'warm'
+      id: restore-time
+      shell: bash
+      run: |
+        python3 - <<'PY' >> "$GITHUB_OUTPUT"
+        import os,pathlib,time
+        start=float((pathlib.Path(os.environ['RUNNER_TEMP'])/'smooth-stock/stock-restore-start').read_text())
+        print(f'seconds={time.time()-start:.6f}')
+        PY
+    - name: Install isolated stock Maven mirror and ABI filter
+      if: inputs.engine == 'stock'
+      shell: bash
+      env:
+        ENGINE: ${{ inputs.engine }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/smooth-$ENGINE"
+        gradle_home="$work/apk-timing/home/.gradle"
+        mkdir -p "$gradle_home/init.d"
+        install -m 0644 "benchmark-source-smooth-$ENGINE/ci/benchmark/stock-maven-mirror.init.gradle" "$gradle_home/init.d/stock-maven-mirror.init.gradle"
+        python3 scripts/install-smooth-stock-abi-filter.py --gradle-home "$gradle_home"
+    - name: Time, prove, and diagnose isolated APK
+      shell: bash
+      env:
+        ENGINE: ${{ inputs.engine }}
+        STAGE: ${{ inputs.stage }}
+        BAZEL_CACHE_HOST: ${{ inputs.engine == 'bazel' && inputs.cache-host || '' }}
+        BAZEL_CACHE_PROJECT_ID: ${{ inputs.engine == 'bazel' && inputs.cache-project || '' }}
+        BAZEL_CACHE_TOKEN_RW: ${{ inputs.engine == 'bazel' && inputs.cache-token || '' }}
+        HARNESS_SHA: ${{ steps.revisions.outputs.harness_sha }}
+        RESTORE_SECONDS: ${{ steps.restore-time.outputs.seconds }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/smooth-$ENGINE"
+        app="$GITHUB_WORKSPACE/app-smooth-$ENGINE"
+        harness="$GITHUB_WORKSPACE/benchmark-source-smooth-$ENGINE"
+        source "$work/toolchain.env"
+        scenario=cold
+        [[ "$STAGE" == warm ]] && scenario=warm
+        trap 'rm -f "$RUNNER_TEMP/smooth-'"$ENGINE"'/apk-timing/remote-cache.bazelrc" "$RUNNER_TEMP/smooth-'"$ENGINE"'/apk-timing/remote-scrubbing.textproto"' EXIT
+        common=(RUNNER_TEMP="$work" APK_APP_ROOT="$app" SMOOTH_HARNESS_ROOT="$harness" FLUTTER_ROOT="$work/flutter" PUB_CACHE="$work/cache-state/pub" BAZELISK_HOME="$work/cache-state/bazelisk" JAVA_HOME="$JAVA_HOME_17_X64" APK_BAZEL_JOBS=128 GITHUB_SHA="$HARNESS_SHA" GITHUB_RUN_ID="$((GITHUB_RUN_ID + 1000000000000))")
+        if [[ "$ENGINE" == bazel && "$STAGE" == warm ]]; then
+          seed_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["apk_sha256"])' "$work/smooth-seed/seed-bazel.json")"
+          common+=(APK_SEED_PROOF="$((GITHUB_RUN_ID + 1000000000000))/$GITHUB_RUN_ATTEMPT/$HARNESS_SHA/cold/$seed_sha")
+        fi
+        remote=()
+        if [[ "$ENGINE" == bazel ]]; then
+          remote=(BAZEL_CACHE_HOST="$BAZEL_CACHE_HOST" BAZEL_CACHE_PROJECT_ID="$BAZEL_CACHE_PROJECT_ID" BAZEL_CACHE_TOKEN_RW="$BAZEL_CACHE_TOKEN_RW")
+        fi
+        env "${common[@]}" "${remote[@]}" RULES_SHA="${{ steps.revisions.outputs.rules_sha }}" \
+          python3 scripts/run-smooth-frozen-timing.py run --engine "$ENGINE" --scenario "$scenario"
+        if [[ "$ENGINE" == stock && "$STAGE" == warm ]]; then
+          prep="$(RUNNER_TEMP="$work" python3 -c 'import json,os,pathlib; d=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"apk-timing/state.json").read_text()); print(next(x["duration_seconds"] for x in d["phases"] if x["name"]=="consumer-pub-get"))')"
+          RUNNER_TEMP="$work" python3 scripts/emit-smooth-matched-proof.py --engine "$ENGINE" --stage "$STAGE" --output '${{ inputs.proof }}' --stock-restore-seconds "$RESTORE_SECONDS" --stock-prep-seconds "$prep"
+        else
+          RUNNER_TEMP="$work" python3 scripts/emit-smooth-matched-proof.py --engine "$ENGINE" --stage "$STAGE" --output '${{ inputs.proof }}'
+        fi
+        apk="$(RUNNER_TEMP="$work" python3 -c 'import json,os,pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"apk-timing/state.json").read_text())["artifact"]["path"])')"
+        args=(--apk "$apk" --output '${{ inputs.diagnostics }}')
+        if [[ "$ENGINE" == bazel ]]; then
+          args+=(--profile "$work/smooth-diagnostics/bazel-profile.json" --bep "$work/smooth-diagnostics/bep.json")
+        fi
+        python3 scripts/collect-android-matched-diagnostics.py "${args[@]}"
+    - name: Pack exact stock seed snapshot
+      if: inputs.engine == 'stock' && inputs.stage == 'seed' && success()
+      id: pack
+      shell: bash
+      run: |
+        work="$RUNNER_TEMP/smooth-stock"
+        env RUNNER_TEMP="$work" APK_APP_ROOT="$GITHUB_WORKSPACE/app-smooth-stock" \
+          SMOOTH_HARNESS_ROOT="$GITHUB_WORKSPACE/benchmark-source-smooth-stock" \
+          python3 benchmark-source-smooth-stock/ci/benchmark/timing_cache.py pack --engine stock --scenario cold
+    - name: Publish exact stock seed snapshot
+      if: steps.pack.outputs.upload == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ steps.pack.outputs.path }}
+        key: ${{ steps.pack.outputs.key }}

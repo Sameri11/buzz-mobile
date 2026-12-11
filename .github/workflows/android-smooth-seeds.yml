@@ -1,0 +1,180 @@
+name: Smooth matched Android seeds
+
+on:
+  workflow_call:
+    secrets:
+      BAZEL_CACHE_HOST:
+        required: true
+      BAZEL_CACHE_PROJECT_ID:
+        required: true
+      BAZEL_CACHE_TOKEN_RW:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  module-lock:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-smooth-android-warm'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    outputs:
+      lock-ready: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - id: revisions
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          for key,value in json.load(open('.github/android-matched-smooth-inputs.json')).items():
+              print(f'{key}={value}')
+          PY
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/smooth-app
+          ref: ${{ steps.revisions.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/smooth-app
+          ref: ${{ steps.revisions.outputs.harness_sha }}
+          path: benchmark-source
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: ${{ steps.revisions.outputs.rules_sha }}
+          path: app/.ci-rules
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Flutter and Bazelisk
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cache-state/pub" "$RUNNER_TEMP/cache-state/bazelisk" "$RUNNER_TEMP/android-sdk" "$RUNNER_TEMP/home/.android"
+          global_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          if [[ -d "$global_sdk/licenses" ]]; then cp -R "$global_sdk/licenses" "$RUNNER_TEMP/android-sdk/"; fi
+          flutter_version="$(python3 -c 'import json; print(json.load(open("app/.fvmrc"))["flutter"])')"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/releases_linux.json" https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json
+          release="$(jq -er --arg version "$flutter_version" '.releases[] | select(.version == $version and .channel == "stable") | [.archive,.sha256] | @tsv' "$RUNNER_TEMP/releases_linux.json")"
+          IFS=$'\t' read -r archive sha256 <<< "$release"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/flutter.tar.xz" "https://storage.googleapis.com/flutter_infra_release/releases/$archive"
+          echo "$sha256  $RUNNER_TEMP/flutter.tar.xz" | sha256sum --check
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/flutter.tar.xz"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/bazel" https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-amd64
+          echo "5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992  $RUNNER_TEMP/bazel" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bazel"
+          HOME="$RUNNER_TEMP/home" ANDROID_USER_HOME="$RUNNER_TEMP/home/.android" \
+            FLUTTER_ROOT="$RUNNER_TEMP/flutter" PUB_CACHE="$RUNNER_TEMP/cache-state/pub" ANDROID_HOME="$global_sdk" \
+            "$RUNNER_TEMP/flutter/bin/flutter" precache --android
+          extension="$RUNNER_TEMP/flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
+          ndk="$(python3 -c 'import pathlib,re,sys; print(re.search(r"val ndkVersion: String = \"([^\"]+)\"", pathlib.Path(sys.argv[1]).read_text()).group(1))' "$extension")"
+          api="$(python3 -c 'import pathlib,re,sys; print(re.search(r"val compileSdkVersion: Int = (\d+)", pathlib.Path(sys.argv[1]).read_text()).group(1))' "$extension")"
+          HOME="$RUNNER_TEMP/home" ANDROID_USER_HOME="$RUNNER_TEMP/home/.android" \
+            "$global_sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$RUNNER_TEMP/android-sdk" \
+              "platform-tools" "platforms;android-$api" "build-tools;$api.0.0" "ndk;$ndk"
+          {
+            echo "export ANDROID_HOME=$RUNNER_TEMP/android-sdk"
+            echo "export ANDROID_NDK_HOME=$RUNNER_TEMP/android-sdk/ndk/$ndk"
+            echo "export APK_TREE_BUILD_TOOLS=$RUNNER_TEMP/android-sdk/build-tools/$api.0.0"
+          } > "$RUNNER_TEMP/toolchain.env"
+      - name: Prepare shared module lock
+        id: lock
+        shell: bash
+        env:
+          HARNESS_SHA: ${{ steps.revisions.outputs.harness_sha }}
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/toolchain.env"
+          export APK_APP_ROOT="$GITHUB_WORKSPACE/app"
+          export SMOOTH_HARNESS_ROOT="$GITHUB_WORKSPACE/benchmark-source"
+          export FLUTTER_ROOT="$RUNNER_TEMP/flutter"
+          export PUB_CACHE="$RUNNER_TEMP/cache-state/pub"
+          export BAZELISK_HOME="$RUNNER_TEMP/cache-state/bazelisk"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export GITHUB_SHA="$HARNESS_SHA"
+          export GITHUB_RUN_ID="$((GITHUB_RUN_ID + 1000000000000))"
+          python3 benchmark-source/ci/benchmark/timing.py prepare-lock
+      - name: Write module lock artifact
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'smooth-module-lock/lock.json'
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text(json.dumps({'module_lock':os.environ['MODULE_LOCK'],'lock_metadata':json.loads(os.environ['LOCK_METADATA'])},separators=(',',':'))+'\n')
+          PY
+        env:
+          MODULE_LOCK: ${{ steps.lock.outputs.module_lock }}
+          LOCK_METADATA: ${{ steps.lock.outputs.lock_metadata }}
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smooth-matched-module-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smooth-module-lock/lock.json
+          if-no-files-found: error
+          retention-days: 1
+
+  stock-seed:
+    needs: module-lock
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-smooth-android-warm'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Build and validate Smooth stock seed
+        uses: ./.github/actions/matched-smooth-android
+        with:
+          engine: stock
+          stage: seed
+          proof: ${{ runner.temp }}/smooth-seed/seed-stock.json
+          diagnostics: ${{ runner.temp }}/smooth-seed/seed-stock-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smooth-matched-seed-stock
+          path: ${{ runner.temp }}/smooth-seed
+          if-no-files-found: warn
+          retention-days: 1
+
+  bazel-seed:
+    needs: module-lock
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-smooth-android-warm'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Build and validate Smooth Bazel seed
+        uses: ./.github/actions/matched-smooth-android
+        with:
+          engine: bazel
+          stage: seed
+          proof: ${{ runner.temp }}/smooth-seed/seed-bazel.json
+          diagnostics: ${{ runner.temp }}/smooth-seed/seed-bazel-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smooth-matched-seed-bazel
+          path: ${{ runner.temp }}/smooth-seed
+          if-no-files-found: warn
+          retention-days: 1
