@@ -89,7 +89,6 @@ jobs:
 
   seed-stock:
     needs: preflight
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -143,7 +142,6 @@ jobs:
 
   seed-bazel:
     needs: preflight
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
