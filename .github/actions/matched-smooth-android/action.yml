@@ -211,6 +211,8 @@ runs:
         remote=()
         if [[ "$ENGINE" == bazel ]]; then
           remote=(BAZEL_CACHE_HOST="$BAZEL_CACHE_HOST" BAZEL_CACHE_PROJECT_ID="$BAZEL_CACHE_PROJECT_ID" BAZEL_CACHE_TOKEN_RW="$BAZEL_CACHE_TOKEN_RW")
+        else
+          common+=(PATH="$work/flutter/bin:$PATH")
         fi
         env "${common[@]}" "${remote[@]}" RULES_SHA="${{ steps.revisions.outputs.rules_sha }}" \
           python3 scripts/run-smooth-frozen-timing.py run --engine "$ENGINE" --scenario "$scenario"
