@@ -12,7 +12,7 @@ import sys
 
 REMOTE_HITS = 6017
 REPEATS = range(4)
-PAIR_JOB = re.compile(r"(?:repository-cache-pairs / )?repository-cache-pair-([0-3])")
+PAIR_JOB = re.compile(r"repository-cache / repository-cache-pair-([0-3])")
 
 
 def require(condition, message):

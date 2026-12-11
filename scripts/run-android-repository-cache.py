@@ -7,6 +7,7 @@ import os
 import pathlib
 import runpy
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -17,12 +18,25 @@ WARM = runpy.run_path(str(ROOT / "scripts/run-android-warm-benchmark.py"))
 TRACE = runpy.run_path(str(ROOT / "scripts/profile-android.py"))
 
 
+def remove_tree(root):
+    def retry_unlink(function, path, error):
+        # Bazel repositories can contain read-only SDK directories.
+        parent = pathlib.Path(path).parent
+        if (not isinstance(error, PermissionError) or function not in (os.unlink, os.rmdir)
+                or not parent.is_relative_to(root)):
+            raise error
+        parent.chmod(parent.stat().st_mode | stat.S_IWUSR)
+        function(path)
+
+    shutil.rmtree(root, onexc=retry_unlink)
+
+
 def reset_output_base(app, output_base):
     if not output_base.exists():
         return
     subprocess.run([*WARM["bazel_startup"](output_base), "shutdown"], cwd=app,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
-    shutil.rmtree(output_base)
+    remove_tree(output_base)
 
 
 def build_leg(condition, app, runner_temp, pair_dir, output_base, repo_cache, expected_hash):
@@ -80,7 +94,7 @@ def main():
                 legs.append(build_leg(condition, app, runner_temp, pair_dir, output_base,
                                       repo_caches[condition], manifest["bazel_apk_sha256"]))
                 reset_output_base(app, output_base)
-                shutil.rmtree(repo_caches[condition])
+                remove_tree(repo_caches[condition])
         finally:
             reset_output_base(app, output_base)
 
