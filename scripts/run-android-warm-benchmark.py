@@ -123,13 +123,14 @@ def bazel_startup(output_base=None):
 
 
 def bazel_command(temp, *, seed=False, profile=None, output_base=None, repository_cache=None,
-                  prewarm=False):
+                  prewarm=False,
+                  android_platforms="@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a"):
     command = bazel_startup(output_base)
     if not prewarm:
         command.append(f"--bazelrc={temp / 'remote-cache.bazelrc'}")
     command += [
         "build", "//android/app:buzz",
-        "--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a",
+        f"--android_platforms={android_platforms}",
         "-c", "fastbuild", "--@rules_flutter_core//flutter:mode=debug",
         "--lockfile_mode=error", "--disk_cache=", "--remote_executor=", "--noremote_cache_async",
         f"--remote_accept_cached={str(not seed and not prewarm).lower()}",
