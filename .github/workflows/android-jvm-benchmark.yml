@@ -12,7 +12,10 @@ permissions:
 
 jobs:
   jvm-row:
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark' && github.workflow_ref == inputs.expected_parent_workflow
+    if: >-
+      github.repository == 'Sameri11/buzz-mobile' &&
+      (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-jvm-benchmark') &&
+      github.workflow_ref == inputs.expected_parent_workflow
     name: jvm-${{ matrix.scenario }}-${{ matrix.repeat }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -82,6 +85,21 @@ jobs:
           scripts/ci-hermit-retry.sh ./bin/just --version
           scripts/ci-hermit-retry.sh ./bin/cmake --version
           python3 ../scripts/run-android-warm-benchmark.py apply-edit --app .
+      - name: Install Flutter's Gradle wrapper without building an APK
+        if: matrix.scenario == 'standalone'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          wrapper="$FLUTTER_ROOT/bin/cache/artifacts/gradle_wrapper"
+          test -s android/gradle/wrapper/gradle-wrapper.properties
+          if [[ ! -e android/gradlew ]]; then
+            install -m 0755 "$wrapper/gradlew" android/gradlew
+          fi
+          if [[ ! -e android/gradle/wrapper/gradle-wrapper.jar ]]; then
+            install -m 0644 "$wrapper/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+          fi
+          test -x android/gradlew
+          test -s android/gradle/wrapper/gradle-wrapper.jar
       - name: Measure edited APK command
         if: matrix.scenario == 'post-apk'
         id: apk

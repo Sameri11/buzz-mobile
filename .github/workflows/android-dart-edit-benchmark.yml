@@ -1,8 +1,8 @@
-name: Android warm Dart-edit benchmark
+name: Android APK and JVM benchmarks
 
 on:
   push:
-    branches: [buzz-android-edit-benchmark]
+    branches: [buzz-android-edit-benchmark, buzz-android-jvm-benchmark]
 
 permissions:
   contents: read
@@ -88,13 +88,17 @@ jobs:
           compression-level: 0
 
   seed-stock:
-    needs: preflight
+    if: >-
+      github.repository == 'Sameri11/buzz-mobile' &&
+      (github.ref == 'refs/heads/buzz-android-edit-benchmark' || github.ref == 'refs/heads/buzz-android-jvm-benchmark')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
       - name: Checkout frozen app
         run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
         id: inputs
@@ -364,7 +368,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/android-jvm-benchmark.yml
     with:
-      expected_parent_workflow: Sameri11/buzz-mobile/.github/workflows/android-dart-edit-benchmark.yml@refs/heads/buzz-android-edit-benchmark
+      expected_parent_workflow: Sameri11/buzz-mobile/.github/workflows/android-dart-edit-benchmark.yml@${{ github.ref }}
 
   apk-profile:
     needs: [preflight, seed-stock, seed-bazel]
