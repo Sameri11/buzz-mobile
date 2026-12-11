@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and summarize cold Android APK benchmark rows and GitHub jobs."""
+"""Validate and summarize warm Android APK benchmark rows and GitHub jobs."""
 
 import argparse
 import datetime as dt
@@ -65,29 +65,34 @@ def main():
             raise Invalid(f"cannot read jobs JSON: {e}") from e
         jobs = jobs_doc.get("jobs") if isinstance(jobs_doc, dict) else jobs_doc
         require(isinstance(jobs, list), "jobs JSON must be an array or REST object with jobs array")
-        require(len(jobs) == 6, f"expected exactly six jobs, found {len(jobs)}")
+        require(len(jobs) == 8, f"expected exactly eight jobs, found {len(jobs)}")
         job_by_name = {}
         for job in jobs:
             require(isinstance(job, dict), "job entry must be object")
             name = job.get("name")
-            require(isinstance(name, str) and re.fullmatch(r"cold-(stock|bazel)-[012]", name), f"unexpected job name {name!r}")
+            require(isinstance(name, str) and (name in {"seed-stock", "seed-bazel"} or re.fullmatch(r"warm-(stock|bazel)-[012]", name)), f"unexpected job name {name!r}")
             require(name not in job_by_name, f"duplicate job {name}")
             job_by_name[name] = job
 
         rows_dir = pathlib.Path(args.rows)
-        expected_names = {f"buzz-cold-{engine}-{repeat}" for engine in ENGINES for repeat in range(3)}
+        expected_names = {f"buzz-warm-{engine}-{repeat}" for engine in ENGINES for repeat in range(3)}
         require(rows_dir.is_dir(), f"rows path is not a directory: {rows_dir}")
         require({entry.name for entry in rows_dir.iterdir() if entry.is_dir()} == expected_names, "row artifact set has missing or extra directories")
         rows = []
+        gib = 1024 * 1024
         for engine in sorted(ENGINES):
             for repeat in range(3):
-                name = f"cold-{engine}-{repeat}"
-                artifact_name = f"buzz-{name}"
-                row = obj(rows_dir / artifact_name / "row.json")
-                require(set(row) == {"engine", "repeat", "attempt", "app_sha", "rules_sha", "sha256", "unsigned_sha256", "build_seconds", "runner"}, f"{name}: wrong row fields")
+                name = f"warm-{engine}-{repeat}"
+                row = obj(rows_dir / f"buzz-{name}" / "row.json")
+                require(set(row) == {"engine", "repeat", "attempt", "app_sha", "rules_sha", "sha256", "unsigned_sha256", "build_seconds", "runner", "cache"}, f"{name}: wrong row fields")
                 require(row["engine"] == engine and type(row["repeat"]) is int and row["repeat"] == repeat, f"{name}: row identity mismatch")
                 require(type(row["attempt"]) is int and row["attempt"] == args.attempt, f"{name}: attempt mismatch")
                 require(row["app_sha"] == inputs["app_sha"] and row["rules_sha"] == inputs["rules_sha"], f"{name}: revision mismatch")
+                cache = row["cache"]
+                if engine == "stock":
+                    require(isinstance(cache, dict) and set(cache) == {"seed_restored"} and cache["seed_restored"] is True, f"{name}: invalid stock seed cache evidence")
+                else:
+                    require(isinstance(cache, dict) and set(cache) == {"remote_hits"} and type(cache["remote_hits"]) is int and cache["remote_hits"] > 0, f"{name}: invalid Bazel remote-hit evidence")
                 for key in ("sha256", "unsigned_sha256"):
                     require(isinstance(row[key], str) and HEX.fullmatch(row[key]), f"{name}: invalid {key}")
                 val = row["build_seconds"]
@@ -113,11 +118,24 @@ def main():
                 require("ubuntu-26.04" in labels, f"{name}: provider runner is not ubuntu-26.04")
                 validated_seconds = (validated_at - started).total_seconds()
                 require(row["build_seconds"] <= validated_seconds + 1, f"{name}: build command exceeds validated time by more than timestamp precision")
-                rows.append({**row, "name": name, "validated_seconds": validated_seconds, "runner_minutes": math.ceil((completed - started).total_seconds() / 60)})
-        require(set(job_by_name) == {r["name"] for r in rows}, "job set does not match row set")
-        gib = 1024 * 1024
-        runner_classes = {(r["runner"]["image"], r["runner"]["cpus"], (r["runner"]["mem_kib"] + gib // 2) // gib) for r in rows}
-        require(len(runner_classes) == 1, "runner image/CPU/nominal RAM class differs between rows")
+                runner_class = (runner["image"], runner["cpus"], (runner["mem_kib"] + gib // 2) // gib)
+                rows.append({**row, "name": name, "validated_seconds": validated_seconds, "runner_minutes": math.ceil((completed - started).total_seconds() / 60), "runner_class": runner_class})
+        require(set(job_by_name) == {r["name"] for r in rows} | {"seed-stock", "seed-bazel"}, "job set does not match row and seed set")
+
+        seeds = {}
+        for engine in sorted(ENGINES):
+            name = f"seed-{engine}"
+            job = job_by_name[name]
+            require(job.get("conclusion") == "success", f"{name}: seed job did not succeed")
+            require(type(job.get("run_attempt")) is int and job["run_attempt"] == args.attempt, f"{name}: seed attempt mismatch")
+            started = timestamp(job.get("started_at"), f"{name} job start")
+            completed = timestamp(job.get("completed_at"), f"{name} job completion")
+            require(completed >= started, f"{name}: job timestamps reversed")
+            labels = job.get("labels")
+            require(isinstance(labels, list) and all(isinstance(label, str) for label in labels), f"{name}: missing runner labels")
+            require("ubuntu-26.04" in labels, f"{name}: provider runner is not ubuntu-26.04")
+            seeds[engine] = (completed - started).total_seconds()
+
         bazel = [r for r in rows if r["engine"] == "bazel"]
         stock = [r for r in rows if r["engine"] == "stock"]
         require(all(r["sha256"] == inputs["bazel_apk_sha256"] for r in bazel), "Bazel signed APK hash differs from preflight")
@@ -126,19 +144,47 @@ def main():
         def fmt(values):
             return f"median {statistics.median(values):.1f}s; range {min(values):.1f}–{max(values):.1f}s"
 
-        stock_valid = [r["validated_seconds"] for r in stock]
-        bazel_valid = [r["validated_seconds"] for r in bazel]
-        stock_faster = (statistics.median(bazel_valid) - statistics.median(stock_valid) >= 10
-                        and max(stock_valid) < min(bazel_valid))
-        bazel_faster = (statistics.median(stock_valid) - statistics.median(bazel_valid) >= 10
-                        and max(bazel_valid) < min(stock_valid))
-        verdict = "Stock faster" if stock_faster else "Bazel faster" if bazel_faster else "No clear difference"
-        print("## Cold Android APK benchmark")
-        print(f"\nFrozen app `{inputs['app_sha']}`; rules `{inputs['rules_sha']}`; attempt {args.attempt}. Three validated rows per engine on runner class `{next(iter(runner_classes))[0]}` ({next(iter(runner_classes))[1]} CPUs, {next(iter(runner_classes))[2]} GiB RAM).")
-        print("\n| Engine | Validated APK time (provider start → Validate APK completion) | Build-command time (median) | Runner-minutes (sum of per-job round-up) | APK SHA-256s | Unsigned content SHA-256s |\n|---|---:|---:|---:|---|---|")
-        for engine, group in (("stock", stock), ("bazel", bazel)):
-            print(f"| {engine} | {fmt([r['validated_seconds'] for r in group])} | {statistics.median(r['build_seconds'] for r in group):.1f}s | {sum(r['runner_minutes'] for r in group)} | {'; '.join(r['sha256'] for r in group)} | {'; '.join(r['unsigned_sha256'] for r in group)} |")
-        print(f"\n**Verdict: {verdict}.** Validated-APK median difference (stock − Bazel): {statistics.median(stock_valid) - statistics.median(bazel_valid):.1f}s. A faster verdict requires at least 10 seconds and strictly non-overlapping ranges. APK hash equality across engines is not required. This is a cold-only result; it supports no Android-lane or warm/edit conclusion.")
+        def runner_label(rclass):
+            return f"{rclass[0]} / {rclass[1]} CPUs / {rclass[2]} GiB"
+
+        classes = {r["runner_class"] for r in rows}
+        groups = {engine: [r for r in rows if r["engine"] == engine] for engine in ENGINES}
+        shared_classes = sorted({r["runner_class"] for r in groups["stock"]} & {r["runner_class"] for r in groups["bazel"]})
+        verdict = "No controlled speed verdict (no sufficiently matched cohort)"
+        difference = None
+        if shared_classes:
+            cohort = shared_classes[0]
+            stock_cohort = [r["validated_seconds"] for r in stock if r["runner_class"] == cohort]
+            bazel_cohort = [r["validated_seconds"] for r in bazel if r["runner_class"] == cohort]
+            if len(stock_cohort) >= 3 and len(bazel_cohort) >= 3:
+                difference = statistics.median(stock_cohort) - statistics.median(bazel_cohort)
+                if difference >= 10 and max(bazel_cohort) < min(stock_cohort):
+                    verdict = f"Bazel faster in matched cohort ({runner_label(cohort)})"
+                elif difference <= -10 and max(stock_cohort) < min(bazel_cohort):
+                    verdict = f"Stock faster in matched cohort ({runner_label(cohort)})"
+                else:
+                    verdict = f"No clear difference in matched cohort ({runner_label(cohort)})"
+
+        print("## Warm Android APK benchmark")
+        print(f"\nUnchanged warm APKs only; frozen app `{inputs['app_sha']}`; rules `{inputs['rules_sha']}`; attempt {args.attempt}. No claims about cold builds, Dart edits, or full CI.")
+        print("\n### Seeds")
+        print("| Engine | Seed duration | Rounded runner-minutes |\n|---|---:|---:|")
+        for engine in ("stock", "bazel"):
+            print(f"| {engine} | {seeds[engine]:.1f}s | {math.ceil(seeds[engine] / 60)} |")
+        print("\n### Warm rows")
+        print("| Engine / repeat | Runner class | Provider start → Validate APK | Build command | Runner-minutes | Cache evidence | APK SHA-256 | Unsigned content SHA-256 |\n|---|---|---:|---:|---:|---|---|---|")
+        for r in rows:
+            cache = "seed restored" if r["engine"] == "stock" else f"{r['cache']['remote_hits']} remote hits"
+            print(f"| {r['engine']} / {r['repeat']} | {runner_label(r['runner_class'])} | {r['validated_seconds']:.1f}s | {r['build_seconds']:.1f}s | {r['runner_minutes']} | {cache} | {r['sha256']} | {r['unsigned_sha256']} |")
+        print("\n### Per-engine descriptive results")
+        print("| Engine | Provider start → Validate APK | Build command |\n|---|---:|---:|")
+        for engine in ("stock", "bazel"):
+            group = groups[engine]
+            print(f"| {engine} | {fmt([r['validated_seconds'] for r in group])} | {fmt([r['build_seconds'] for r in group])} |")
+        print(f"\n**Verdict: {verdict}.**")
+        if difference is not None:
+            print(f"Matched-cohort validated-APK median difference (stock − Bazel): {difference:.1f}s. A faster verdict requires at least three rows per engine, a median difference of at least 10 seconds, and strictly non-overlapping ranges.")
+        print(f"\nRunner classes observed: {', '.join(runner_label(c) for c in sorted(classes))}.")
         return 0
     except Invalid as e:
         print(f"Invalid benchmark: {e}\nNo verdict.", file=sys.stderr)

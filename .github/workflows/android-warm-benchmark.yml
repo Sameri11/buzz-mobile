@@ -1,0 +1,397 @@
+name: Android warm APK benchmark
+
+on:
+  push:
+    branches: [buzz-android-warm-benchmark]
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Verify independent parity run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(jq -r .preflight_run .github/android-cold-benchmark-inputs.json)
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id" > "$RUNNER_TEMP/parity-run.json"
+          app_sha=$(jq -r .app_sha .github/android-cold-benchmark-inputs.json)
+          jq -e --argjson id "$run_id" --arg app_sha "$app_sha" '
+            .id == $id and .conclusion == "success" and .head_sha == $app_sha and
+            .head_branch == "buzz-android-build-parity" and .event == "push" and
+            .name == "Android build parity preflight" and
+            .head_repository.full_name == "Sameri11/buzz-mobile"
+          ' "$RUNNER_TEMP/parity-run.json" >/dev/null
+      - name: Read frozen app revision
+        id: inputs
+        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          test -x "$sdk/build-tools/36.0.0/aapt"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          path: app/.ci-rules
+          persist-credentials: false
+      - name: Generate the Linux module lock
+        working-directory: app
+        run: |
+          set -euo pipefail
+          bazel_apk=(//android/app:buzz '--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a' -c fastbuild --@rules_flutter_core//flutter:mode=debug --disk_cache= --remote_cache= --noremote_accept_cached --noremote_upload_local_results)
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --nobuild --lockfile_mode=update
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app/MODULE.bazel.lock
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  seed-stock:
+    needs: preflight
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Checkout frozen app
+        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+        id: inputs
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"; ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Prepare stock dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
+          scripts/ci-hermit-retry.sh ./bin/just --version
+          scripts/ci-hermit-retry.sh ./bin/cmake --version
+      - name: Build and validate stock seed APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          just mobile-build-android
+          python3 ../scripts/run-android-warm-benchmark.py validate-apk --validator scripts/validate-android-build-parity.py --apk build/app/outputs/flutter-apk/app-debug.apk
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          key: buzz-warm-${{ github.run_id }}-${{ github.run_attempt }}-stock-deps
+          path: |
+            ~/.cache/hermit/pkg
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+
+  seed-bazel:
+    needs: preflight
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Read frozen app revision
+        id: inputs
+        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          path: app/.ci-rules
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app
+      - name: Verify supplied Linux module lock
+        working-directory: app
+        run: test -s MODULE.bazel.lock
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"; echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"; ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Configure run-isolated remote cache
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run-android-warm-benchmark.py write-remote-rc \
+            --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
+      - name: Build and validate Bazel seed APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"' EXIT
+          python3 ../scripts/run-android-warm-benchmark.py build --engine bazel --seed
+          python3 ../scripts/run-android-warm-benchmark.py validate-preflight --inputs ../.github/android-cold-benchmark-inputs.json --validator scripts/validate-android-build-parity.py --apk bazel-bin/android/app/buzz.apk
+      - name: Delete remote credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
+
+  warm-row:
+    needs: [preflight, seed-stock, seed-bazel]
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    name: warm-${{ matrix.engine }}-${{ matrix.repeat }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        engine: [stock, bazel]
+        repeat: [0, 1, 2]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Read frozen app revision
+        id: inputs
+        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        if: matrix.engine == 'bazel'
+        with:
+          repository: Sameri11/rules_flutter
+          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          path: app/.ci-rules
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: matrix.engine == 'bazel'
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app
+      - name: Verify supplied Linux module lock
+        if: matrix.engine == 'bazel'
+        working-directory: app
+        run: test -s MODULE.bazel.lock
+      - name: Restore exact stock dependency seed
+        if: matrix.engine == 'stock'
+        id: stock_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          key: buzz-warm-${{ github.run_id }}-${{ github.run_attempt }}-stock-deps
+          path: |
+            ~/.cache/hermit/pkg
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+        if: matrix.engine == 'stock'
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        if: matrix.engine == 'bazel'
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"; echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"; ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Configure run-isolated remote cache
+        if: matrix.engine == 'bazel'
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run-android-warm-benchmark.py write-remote-rc \
+            --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
+      - name: Prepare stock dependencies
+        if: matrix.engine == 'stock'
+        working-directory: app
+        env:
+          STOCK_CACHE_HIT: ${{ steps.stock_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$STOCK_CACHE_HIT" = true
+          flutter --version
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
+          scripts/ci-hermit-retry.sh ./bin/just --version
+          scripts/ci-hermit-retry.sh ./bin/cmake --version
+      - name: Build APK
+        working-directory: app
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"' EXIT
+          python3 ../scripts/run-android-warm-benchmark.py build --engine "$ENGINE"
+      - name: Validate APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/row"
+          row_args=()
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          if [[ '${{ matrix.engine }}' == bazel ]]; then
+            apk=bazel-bin/android/app/buzz.apk
+            row_args+=(--remote-hits "$(cat "$RUNNER_TEMP/remote-hits")")
+          fi
+          python3 ../scripts/run-android-warm-benchmark.py write-row \
+            --engine '${{ matrix.engine }}' --repeat '${{ matrix.repeat }}' --attempt "$GITHUB_RUN_ATTEMPT" \
+            --inputs ../.github/android-cold-benchmark-inputs.json \
+            --validator scripts/validate-android-build-parity.py --apk "$apk" \
+            --build-seconds "$(cat "$RUNNER_TEMP/build-seconds")" \
+            --image "$ImageOS/$ImageVersion" --cpus "$(nproc)" --mem-kib "$(awk '/MemTotal:/ {print $2}' /proc/meminfo)" \
+            "${row_args[@]}" --output "$RUNNER_TEMP/row/row.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: buzz-warm-${{ matrix.engine }}-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/row/row.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Remove remote credentials
+        if: always() && matrix.engine == 'bazel'
+        run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
+
+  summary:
+    needs: [preflight, seed-stock, seed-bazel, warm-row]
+    if: always() && github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Download validated row metadata
+        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.warm-row.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: buzz-warm-*
+          path: ${{ runner.temp }}/rows
+          merge-multiple: false
+      - name: Fetch current-attempt job metadata
+        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.warm-row.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" > "$RUNNER_TEMP/jobs-response.json"
+          jq -e '[.jobs[] | select(.name == "seed-stock" or .name == "seed-bazel" or (.name | test("^warm-(stock|bazel)-[012]$")))] | length == 8' "$RUNNER_TEMP/jobs-response.json" >/dev/null
+          jq '[.jobs[] | select(.name == "seed-stock" or .name == "seed-bazel" or (.name | test("^warm-(stock|bazel)-[012]$")))]' "$RUNNER_TEMP/jobs-response.json" > "$RUNNER_TEMP/jobs.json"
+      - name: Report warm benchmark
+        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.warm-row.result == 'success'
+        run: |
+          set -euo pipefail
+          python3 scripts/report-android-warm-benchmark.py --inputs .github/android-cold-benchmark-inputs.json --rows "$RUNNER_TEMP/rows" --jobs "$RUNNER_TEMP/jobs.json" --attempt "$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Mark incomplete benchmark
+        if: needs.preflight.result != 'success' || needs.seed-stock.result != 'success' || needs.seed-bazel.result != 'success' || needs.warm-row.result != 'success'
+        run: |
+          echo '## Warm Android APK benchmark' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Invalid/incomplete result: preflight, a seed, or one or more warm rows failed; no verdict.' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
