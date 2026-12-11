@@ -1,0 +1,23 @@
+// Emits task-level timing rows without enabling Gradle's HTML profile or changing build inputs.
+if (gradle.parent != null) {
+    return
+}
+def profileStartNanos = System.nanoTime()
+def profileRows = Collections.synchronizedList([])
+gradle.addListener(new org.gradle.api.execution.TaskExecutionListener() {
+    void beforeExecute(org.gradle.api.Task task) { task.ext.set('_profileStartNanos', System.nanoTime()) }
+    void afterExecute(org.gradle.api.Task task, org.gradle.api.tasks.TaskState state) {
+        def start = task.ext.has('_profileStartNanos') ? task.ext.get('_profileStartNanos') : System.nanoTime()
+        def outcome = state.failure ? 'failed' : (state.skipMessage ?: 'executed')
+        profileRows << [path: task.path, outcome: outcome, duration_ms: ((System.nanoTime() - start) / 1_000_000).round(1)]
+    }
+})
+gradle.buildFinished { result ->
+    def target = System.getenv('ANDROID_PROFILE_GRADLE_JSON')
+    if (target) {
+        new File(target).text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+            wall_ms: ((System.nanoTime() - profileStartNanos) / 1_000_000).round(1),
+            tasks: profileRows.sort { a, b -> b.duration_ms <=> a.duration_ms }
+        ])) + '\n'
+    }
+}

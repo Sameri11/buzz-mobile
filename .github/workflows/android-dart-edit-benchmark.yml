@@ -1,15 +1,15 @@
-name: Android warm APK benchmark
+name: Android warm Dart-edit benchmark
 
 on:
   push:
-    branches: [buzz-android-warm-benchmark]
+    branches: [buzz-android-edit-benchmark]
 
 permissions:
   contents: read
 
 jobs:
   preflight:
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -217,10 +217,10 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
 
-  warm-row:
+  edit-row:
     needs: [preflight, seed-stock, seed-bazel]
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
-    name: warm-${{ matrix.engine }}-${{ matrix.repeat }}
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
+    name: edit-${{ matrix.engine }}-${{ matrix.repeat }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
@@ -319,6 +319,8 @@ jobs:
           git diff --exit-code -- pubspec.lock
           scripts/ci-hermit-retry.sh ./bin/just --version
           scripts/ci-hermit-retry.sh ./bin/cmake --version
+      - name: Apply the benchmark Dart edit
+        run: python3 scripts/run-android-warm-benchmark.py apply-edit --app app
       - name: Build APK
         working-directory: app
         env:
@@ -348,7 +350,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: success()
         with:
-          name: buzz-warm-${{ matrix.engine }}-${{ matrix.repeat }}
+          name: buzz-edit-${{ matrix.engine }}-${{ matrix.repeat }}
           path: ${{ runner.temp }}/row/row.json
           if-no-files-found: error
           retention-days: 1
@@ -357,9 +359,32 @@ jobs:
         if: always() && matrix.engine == 'bazel'
         run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
 
+  jvm-check:
+    needs: seed-stock
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-jvm-benchmark.yml
+    with:
+      expected_parent_workflow: Sameri11/buzz-mobile/.github/workflows/android-dart-edit-benchmark.yml@refs/heads/buzz-android-edit-benchmark
+
+  apk-profile:
+    needs: [preflight, seed-stock, seed-bazel]
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-apk-profile.yml
+    with:
+      app-ref: 392040e19274147d98c48db4b700c1fe8dff07ac
+      rules-ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+    secrets:
+      cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+      cache-project-id: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+
   summary:
-    needs: [preflight, seed-stock, seed-bazel, warm-row]
-    if: always() && github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-warm-benchmark'
+    needs: [preflight, seed-stock, seed-bazel, edit-row]
+    if: always() && github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
     runs-on: ubuntu-26.04
     permissions:
       actions: read
@@ -369,29 +394,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Download validated row metadata
-        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.warm-row.result == 'success'
+        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.edit-row.result == 'success'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: buzz-warm-*
+          pattern: buzz-edit-*
           path: ${{ runner.temp }}/rows
           merge-multiple: false
       - name: Fetch current-attempt job metadata
-        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.warm-row.result == 'success'
+        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.edit-row.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" > "$RUNNER_TEMP/jobs-response.json"
-          jq -e '[.jobs[] | select(.name == "seed-stock" or .name == "seed-bazel" or (.name | test("^warm-(stock|bazel)-[012]$")))] | length == 8' "$RUNNER_TEMP/jobs-response.json" >/dev/null
-          jq '[.jobs[] | select(.name == "seed-stock" or .name == "seed-bazel" or (.name | test("^warm-(stock|bazel)-[012]$")))]' "$RUNNER_TEMP/jobs-response.json" > "$RUNNER_TEMP/jobs.json"
-      - name: Report warm benchmark
-        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.warm-row.result == 'success'
+          jq -e '[.jobs[] | select(.name == "seed-stock" or .name == "seed-bazel" or (.name | test("^edit-(stock|bazel)-[012]$")))] | length == 8' "$RUNNER_TEMP/jobs-response.json" >/dev/null
+          jq '[.jobs[] | select(.name == "seed-stock" or .name == "seed-bazel" or (.name | test("^edit-(stock|bazel)-[012]$")))]' "$RUNNER_TEMP/jobs-response.json" > "$RUNNER_TEMP/jobs.json"
+      - name: Report warm Dart-edit benchmark
+        if: needs.preflight.result == 'success' && needs.seed-stock.result == 'success' && needs.seed-bazel.result == 'success' && needs.edit-row.result == 'success'
         run: |
           set -euo pipefail
-          python3 scripts/report-android-warm-benchmark.py --inputs .github/android-cold-benchmark-inputs.json --rows "$RUNNER_TEMP/rows" --jobs "$RUNNER_TEMP/jobs.json" --attempt "$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/report-android-dart-edit-benchmark.py --inputs .github/android-cold-benchmark-inputs.json --rows "$RUNNER_TEMP/rows" --jobs "$RUNNER_TEMP/jobs.json" --attempt "$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Mark incomplete benchmark
-        if: needs.preflight.result != 'success' || needs.seed-stock.result != 'success' || needs.seed-bazel.result != 'success' || needs.warm-row.result != 'success'
+        if: needs.preflight.result != 'success' || needs.seed-stock.result != 'success' || needs.seed-bazel.result != 'success' || needs.edit-row.result != 'success'
         run: |
-          echo '## Warm Android APK benchmark' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Invalid/incomplete result: preflight, a seed, or one or more warm rows failed; no verdict.' >> "$GITHUB_STEP_SUMMARY"
+          echo '## Warm Android APK benchmark after a Dart edit' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Invalid/incomplete result: preflight, a seed, or one or more edited rows failed; no verdict.' >> "$GITHUB_STEP_SUMMARY"
           exit 1

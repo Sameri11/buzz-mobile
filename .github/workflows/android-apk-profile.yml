@@ -1,0 +1,210 @@
+name: Android APK profile
+
+on:
+  workflow_call:
+    inputs:
+      app-ref:
+        description: Trusted frozen Buzz app revision
+        required: true
+        type: string
+      rules-ref:
+        description: Trusted frozen rules revision
+        required: true
+        type: string
+    secrets:
+      cache-host:
+        required: true
+      cache-project-id:
+        required: true
+      cache-token:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    name: profile-${{ matrix.engine }}
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [stock, bazel]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Require trusted frozen source revisions
+        env:
+          EXPECTED_APP: ${{ inputs.app-ref }}
+          EXPECTED_RULES: ${{ inputs.rules-ref }}
+        run: |
+          set -euo pipefail
+          jq -e --arg app "$EXPECTED_APP" --arg rules "$EXPECTED_RULES" \
+            '.app_sha == $app and .rules_sha == $rules' .github/android-cold-benchmark-inputs.json >/dev/null
+      - name: Checkout frozen app
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ inputs.app-ref }}
+          path: app
+          persist-credentials: false
+      - name: Verify app revision
+        working-directory: app
+        env:
+          EXPECTED_APP: ${{ inputs.app-ref }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_APP"
+      - name: Restore same-run stock dependency seed
+        if: matrix.engine == 'stock'
+        id: stock_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          key: buzz-warm-${{ github.run_id }}-${{ github.run_attempt }}-stock-deps
+          path: |
+            ~/.cache/hermit/pkg
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+      - name: Restore same-run Bazel module lock
+        if: matrix.engine == 'bazel'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app
+      - name: Verify supplied module lock
+        if: matrix.engine == 'bazel'
+        working-directory: app
+        run: test -s MODULE.bazel.lock
+      - name: Checkout frozen rules
+        if: matrix.engine == 'bazel'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: ${{ inputs.rules-ref }}
+          path: app/.ci-rules
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+        if: matrix.engine == 'stock'
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        if: matrix.engine == 'bazel'
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"; ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Record actual runner image and capacity
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/profile"
+          {
+            printf 'Image: %s (%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            printf 'CPU: %s\n' "$(nproc)"
+            awk '/MemTotal/ {printf "Memory: %s KiB\n", $2}' /proc/meminfo
+            printf 'App SHA: %s\n' "$(git -C app rev-parse HEAD)"
+            printf 'Rules SHA (frozen): %s\n' "$(jq -r .rules_sha .github/android-cold-benchmark-inputs.json)"
+            if [[ -d app/.ci-rules ]]; then printf 'Checked-out rules SHA: %s\n' "$(git -C app/.ci-rules rev-parse HEAD)"; fi
+            printf '\n'
+          } > "$RUNNER_TEMP/profile/runner.md"
+      - name: Prepare stock dependencies
+        if: matrix.engine == 'stock'
+        working-directory: app
+        env:
+          STOCK_CACHE_HIT: ${{ steps.stock_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$STOCK_CACHE_HIT" = true
+          flutter --version
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
+          scripts/ci-hermit-retry.sh ./bin/just --version
+          scripts/ci-hermit-retry.sh ./bin/cmake --version
+      - name: Enable temporary Gradle task timings
+        if: matrix.engine == 'stock'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle/init.d"
+          cp ../scripts/profile-android-gradle.init.gradle "$HOME/.gradle/init.d/benchmark-profile.init.gradle"
+          echo "ANDROID_PROFILE_GRADLE_JSON=$RUNNER_TEMP/profile/gradle.json" >> "$GITHUB_ENV"
+      - name: Configure read-only run-isolated remote cache
+        if: matrix.engine == 'bazel'
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets['cache-host'] }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets['cache-project-id'] }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets['cache-token'] }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run-android-warm-benchmark.py write-remote-rc \
+            --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
+      - name: Profile unchanged stock APK build
+        if: matrix.engine == 'stock'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 ../scripts/run-android-warm-benchmark.py build --engine stock
+          python3 ../scripts/run-android-warm-benchmark.py validate-apk --validator scripts/validate-android-build-parity.py --apk build/app/outputs/flutter-apk/app-debug.apk
+          python3 - "$RUNNER_TEMP/profile/gradle.json" "$RUNNER_TEMP/profile/runner.md" "$(cat "$RUNNER_TEMP/build-seconds")" <<'PY'
+          import json, pathlib, sys
+          data=json.loads(pathlib.Path(sys.argv[1]).read_text())
+          report=pathlib.Path(sys.argv[2]); wall=float(sys.argv[3])
+          lines=[report.read_text(), '## Stock profile', f'- Build wall time: {wall:.3f} s', f'- Gradle task-listener span: {data["wall_ms"]} ms', '- Slowest Gradle tasks (overlapping task durations; do not sum):']
+          lines += [f'- `{t["path"]}` — {t["outcome"]}, {t["duration_ms"]} ms' for t in data['tasks'][:30]]
+          dart=[t for t in data['tasks'] if 'dart' in t['path'].lower() or 'flutter' in t['path'].lower()]
+          lines += ['- Flutter/Dart task spans: ' + (', '.join(f'{t["path"]}={t["duration_ms"]}ms ({t["outcome"]})' for t in dart) if dart else 'none reported as Gradle tasks')]
+          report.write_text('\n'.join(lines)+'\n')
+          PY
+      - name: Profile unchanged Bazel APK build
+        if: matrix.engine == 'bazel'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto" "$RUNNER_TEMP/bazel-profile.json.gz"' EXIT
+          python3 ../scripts/profile-android.py bazel --app "$PWD" \
+            --profile "$RUNNER_TEMP/bazel-profile.json.gz" \
+            --validator scripts/validate-android-build-parity.py --apk bazel-bin/android/app/buzz.apk \
+            --output "$RUNNER_TEMP/profile/bazel.json"
+          python3 - "$RUNNER_TEMP/profile/bazel.json" "$RUNNER_TEMP/profile/runner.md" <<'PY'
+          import json, pathlib, sys
+          d=json.loads(pathlib.Path(sys.argv[1]).read_text()); p=pathlib.Path(sys.argv[2])
+          lines=[p.read_text(), '## Bazel profile', f'- Build wall time: {d["wall_seconds"]} s', f'- Actual remote action hits: {d["remote_action_hits"]}', '- Profile phases (overlapping; not summed):']
+          lines += [f'- {x["name"]}: {x["seconds"]} s' for x in d['phases']]
+          lines += ['- Critical-path actions:']
+          lines += [f'- `{x["name"]}`: {x["seconds"]} s' for x in d['critical_path_actions']]
+          lines += ['- Trace event categories (union wall coverage, may overlap each other):']
+          lines += [f'- {name}: {v["count"]} events, {v["wall_coverage_seconds"]} s' for name, v in d['event_spans'].items()]
+          lines += ['- Profile output is a separate diagnostic run; no same-VM causal comparison is implied.']
+          p.write_text('\n'.join(lines)+'\n')
+          PY
+      - name: Upload bounded profile evidence
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: buzz-apk-profile-${{ matrix.engine }}
+          path: |
+            ${{ runner.temp }}/profile/runner.md
+            ${{ runner.temp }}/profile/gradle.json
+            ${{ runner.temp }}/profile/bazel.json
+          if-no-files-found: error
+          retention-days: 7

@@ -70,21 +70,21 @@ def main():
         for job in jobs:
             require(isinstance(job, dict), "job entry must be object")
             name = job.get("name")
-            require(isinstance(name, str) and (name in {"seed-stock", "seed-bazel"} or re.fullmatch(r"warm-(stock|bazel)-[012]", name)), f"unexpected job name {name!r}")
+            require(isinstance(name, str) and (name in {"seed-stock", "seed-bazel"} or re.fullmatch(r"edit-(stock|bazel)-[012]", name)), f"unexpected job name {name!r}")
             require(name not in job_by_name, f"duplicate job {name}")
             job_by_name[name] = job
 
         rows_dir = pathlib.Path(args.rows)
-        expected_names = {f"buzz-warm-{engine}-{repeat}" for engine in ENGINES for repeat in range(3)}
+        expected_names = {f"buzz-edit-{engine}-{repeat}" for engine in ENGINES for repeat in range(3)}
         require(rows_dir.is_dir(), f"rows path is not a directory: {rows_dir}")
         require({entry.name for entry in rows_dir.iterdir() if entry.is_dir()} == expected_names, "row artifact set has missing or extra directories")
         rows = []
         gib = 1024 * 1024
         for engine in sorted(ENGINES):
             for repeat in range(3):
-                name = f"warm-{engine}-{repeat}"
+                name = f"edit-{engine}-{repeat}"
                 row = obj(rows_dir / f"buzz-{name}" / "row.json")
-                require(set(row) == {"engine", "repeat", "attempt", "app_sha", "rules_sha", "sha256", "unsigned_sha256", "build_seconds", "runner", "cache"}, f"{name}: wrong row fields")
+                require(set(row) == {"engine", "repeat", "attempt", "app_sha", "rules_sha", "sha256", "unsigned_sha256", "kernel_sha256", "build_seconds", "runner", "cache"}, f"{name}: wrong row fields")
                 require(row["engine"] == engine and type(row["repeat"]) is int and row["repeat"] == repeat, f"{name}: row identity mismatch")
                 require(type(row["attempt"]) is int and row["attempt"] == args.attempt, f"{name}: attempt mismatch")
                 require(row["app_sha"] == inputs["app_sha"] and row["rules_sha"] == inputs["rules_sha"], f"{name}: revision mismatch")
@@ -93,7 +93,7 @@ def main():
                     require(isinstance(cache, dict) and set(cache) == {"seed_restored"} and cache["seed_restored"] is True, f"{name}: invalid stock seed cache evidence")
                 else:
                     require(isinstance(cache, dict) and set(cache) == {"remote_hits"} and type(cache["remote_hits"]) is int and cache["remote_hits"] > 0, f"{name}: invalid Bazel remote-hit evidence")
-                for key in ("sha256", "unsigned_sha256"):
+                for key in ("sha256", "unsigned_sha256", "kernel_sha256"):
                     require(isinstance(row[key], str) and HEX.fullmatch(row[key]), f"{name}: invalid {key}")
                 val = row["build_seconds"]
                 require(type(val) in (int, float) and math.isfinite(val) and val >= 0, f"{name}: invalid build_seconds")
@@ -138,8 +138,11 @@ def main():
 
         bazel = [r for r in rows if r["engine"] == "bazel"]
         stock = [r for r in rows if r["engine"] == "stock"]
-        require(all(r["sha256"] == inputs["bazel_apk_sha256"] for r in bazel), "Bazel signed APK hash differs from preflight")
-        require(len({r["unsigned_sha256"] for r in stock}) == 1, "stock unsigned APK content hashes differ")
+        require(inputs["bazel_apk_sha256"] not in {r["sha256"] for r in bazel}, "edited Bazel APK equals the unedited seed")
+        require(len({r["sha256"] for r in bazel}) == 1, "edited Bazel signed APK hashes differ")
+        for group in (stock, bazel):
+            for key in ("unsigned_sha256", "kernel_sha256"):
+                require(len({r[key] for r in group}) == 1, f"{group[0]['engine']}: edited {key} differs between rows")
 
         def fmt(values):
             return f"median {statistics.median(values):.1f}s; range {min(values):.1f}–{max(values):.1f}s"
@@ -165,17 +168,17 @@ def main():
                 else:
                     verdict = f"No clear difference in matched cohort ({runner_label(cohort)})"
 
-        print("## Warm Android APK benchmark")
-        print(f"\nUnchanged warm APKs only; frozen app `{inputs['app_sha']}`; rules `{inputs['rules_sha']}`; attempt {args.attempt}. No claims about cold builds, Dart edits, or full CI.")
+        print("## Warm Android APK benchmark after a Dart edit")
+        print(f"\nSingle onboarding label edit; frozen app `{inputs['app_sha']}`; rules `{inputs['rules_sha']}`; attempt {args.attempt}. No claims about unchanged warm builds, cold builds, or full CI.")
         print("\n### Seeds")
         print("| Engine | Seed duration | Rounded runner-minutes |\n|---|---:|---:|")
         for engine in ("stock", "bazel"):
             print(f"| {engine} | {seeds[engine]:.1f}s | {math.ceil(seeds[engine] / 60)} |")
-        print("\n### Warm rows")
-        print("| Engine / repeat | Runner class | Provider start → Validate APK | Build command | Runner-minutes | Cache evidence | APK SHA-256 | Unsigned content SHA-256 |\n|---|---|---:|---:|---:|---|---|---|")
+        print("\n### Edited warm rows")
+        print("| Engine / repeat | Runner class | Provider start → Validate APK | Build command | Runner-minutes | Cache evidence | APK SHA-256 | Unsigned content SHA-256 | Kernel SHA-256 |\n|---|---|---:|---:|---:|---|---|---|---|")
         for r in rows:
             cache = "seed restored" if r["engine"] == "stock" else f"{r['cache']['remote_hits']} remote hits"
-            print(f"| {r['engine']} / {r['repeat']} | {runner_label(r['runner_class'])} | {r['validated_seconds']:.1f}s | {r['build_seconds']:.1f}s | {r['runner_minutes']} | {cache} | {r['sha256']} | {r['unsigned_sha256']} |")
+            print(f"| {r['engine']} / {r['repeat']} | {runner_label(r['runner_class'])} | {r['validated_seconds']:.1f}s | {r['build_seconds']:.1f}s | {r['runner_minutes']} | {cache} | {r['sha256']} | {r['unsigned_sha256']} | {r['kernel_sha256']} |")
         print("\n### Per-engine descriptive results")
         print("| Engine | Provider start → Validate APK | Build command |\n|---|---:|---:|")
         for engine in ("stock", "bazel"):

@@ -1,0 +1,140 @@
+name: Android JVM benchmark
+
+on:
+  workflow_call:
+    inputs:
+      expected_parent_workflow:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  jvm-row:
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark' && github.workflow_ref == inputs.expected_parent_workflow
+    name: jvm-${{ matrix.scenario }}-${{ matrix.repeat }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        scenario: [standalone, post-apk]
+        repeat: [0, 1, 2]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Read frozen app revision
+        id: inputs
+        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - name: Restore exact stock dependency seed
+        id: stock_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          key: buzz-warm-${{ github.run_id }}-${{ github.run_attempt }}-stock-deps
+          path: |
+            ~/.cache/hermit/pkg
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+      - name: Require exact stock dependency seed
+        env:
+          CACHE_HIT: ${{ steps.stock_cache.outputs.cache-hit }}
+        run: test "$CACHE_HIT" = true
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"; ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Configure Flutter SDK path
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test -x "$FLUTTER_ROOT/bin/flutter"
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" > android/local.properties
+      - name: Prepare stock project
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter pub get
+          echo "FLUTTER_VERSION=$(flutter --version --machine | jq -r .frameworkVersion)" >> "$GITHUB_ENV"
+          scripts/ci-hermit-retry.sh ./bin/just --version
+          scripts/ci-hermit-retry.sh ./bin/cmake --version
+          python3 ../scripts/run-android-warm-benchmark.py apply-edit --app .
+      - name: Measure edited APK command
+        if: matrix.scenario == 'post-apk'
+        id: apk
+        working-directory: app
+        run: |
+          set -euo pipefail
+          start=$(python3 -c 'import time; print(time.monotonic_ns())')
+          just mobile-build-android
+          end=$(python3 -c 'import time; print(time.monotonic_ns())')
+          echo "seconds=$(( (end-start)/1000000000 ))" >> "$GITHUB_OUTPUT"
+          python3 ../scripts/run-android-warm-benchmark.py validate-edit-apk --validator scripts/validate-android-build-parity.py --apk build/app/outputs/flutter-apk/app-debug.apk
+      - name: Measure Gradle JVM tests
+        id: gradle
+        working-directory: app
+        run: |
+          set -euo pipefail
+          start=$(python3 -c 'import time; print(time.monotonic_ns())')
+          set +e
+          (cd android && ./gradlew :app:testDebugUnitTest --console=plain) > "$RUNNER_TEMP/gradle-test.log" 2>&1
+          command_status=$?
+          set -e
+          end=$(python3 -c 'import time; print(time.monotonic_ns())')
+          echo "seconds=$(( (end-start)/1000000000 ))" >> "$GITHUB_OUTPUT"
+          if (( command_status != 0 )); then
+            tail -40 "$RUNNER_TEMP/gradle-test.log"
+            exit "$command_status"
+          fi
+          task_execution=unknown
+          if grep -Eq '^> Task :app:testDebugUnitTest$' "$RUNNER_TEMP/gradle-test.log"; then
+            task_execution=executed
+          elif grep -Eq '^> Task :app:testDebugUnitTest (SKIPPED|FROM-CACHE|UP-TO-DATE)$' "$RUNNER_TEMP/gradle-test.log"; then
+            task_execution=$(grep -Eo '^> Task :app:testDebugUnitTest (SKIPPED|FROM-CACHE|UP-TO-DATE)$' "$RUNNER_TEMP/gradle-test.log" | sed 's/^> Task :app:testDebugUnitTest //' | tr '[:upper:]' '[:lower:]')
+          fi
+          echo "task_execution=$task_execution" >> "$GITHUB_OUTPUT"
+          python3 ../scripts/measure-android-jvm.py inventory build/app/test-results/testDebugUnitTest > "$RUNNER_TEMP/inventory.json"
+      - name: Write bounded JVM row
+        if: always() && steps.gradle.outcome != 'skipped'
+        working-directory: app
+        env:
+          GRADLE_OUTCOME: ${{ steps.gradle.outcome }}
+          GRADLE_SECONDS: ${{ steps.gradle.outputs.seconds }}
+          TASK_EXECUTION: ${{ steps.gradle.outputs.task_execution }}
+          APK_OUTCOME: ${{ steps.apk.outcome }}
+          APK_SECONDS: ${{ steps.apk.outputs.seconds }}
+          SCENARIO: ${{ matrix.scenario }}
+          REPEAT: ${{ matrix.repeat }}
+        run: |
+          python3 ../scripts/measure-android-jvm.py row --scenario "$SCENARIO" --repeat "$REPEAT" --gradle-outcome "$GRADLE_OUTCOME" --gradle-seconds "$GRADLE_SECONDS" --task-execution "$TASK_EXECUTION" --apk-outcome "${APK_OUTCOME:-not-run}" --apk-seconds "${APK_SECONDS:-}" --inventory "$RUNNER_TEMP/inventory.json" --output "$RUNNER_TEMP/row.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: buzz-jvm-${{ matrix.scenario }}-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/row.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

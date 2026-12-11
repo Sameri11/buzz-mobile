@@ -78,7 +78,44 @@ def remote_hits(log):
     return int(hits[1]) if hits else 0
 
 
-def build_apk(engine, seed):
+EDIT_OLD = b"Create my Buzz identity"
+EDIT_NEW = b"Create my identity on Buzz"
+KERNEL_ENTRY = "assets/flutter_assets/kernel_blob.bin"
+
+
+def apply_edit(app):
+    source = pathlib.Path(app) / "lib/features/onboarding/hosted_connect_sheet.dart"
+    text = source.read_bytes()
+    if text.count(EDIT_OLD) != 1 or EDIT_NEW in text:
+        fail("expected exactly one old label and no edited label")
+    source.write_bytes(text.replace(EDIT_OLD, EDIT_NEW, 1))
+
+
+def validate_edit_apk(validator, apk):
+    digest = inspect_apk(validator, apk)[0]
+    kernel_digest = hashlib.sha256()
+    overlap = max(len(EDIT_OLD), len(EDIT_NEW)) - 1
+    found = False
+    tail = b""
+    with zipfile.ZipFile(apk) as archive:
+        try:
+            kernel = archive.open(KERNEL_ENTRY)
+        except KeyError:
+            fail(f"APK is missing {KERNEL_ENTRY}")
+        with kernel:
+            for block in iter(lambda: kernel.read(1024 * 1024), b""):
+                boundary = tail + block[:overlap]
+                if EDIT_OLD in block or EDIT_OLD in boundary:
+                    fail("APK kernel still contains the old Dart label")
+                found |= EDIT_NEW in block or EDIT_NEW in boundary
+                kernel_digest.update(block)
+                tail = block[-overlap:]
+    if not found:
+        fail("APK kernel does not contain the edited Dart label")
+    return digest, kernel_digest.hexdigest()
+
+
+def build_apk(engine, seed, profile):
     temp = pathlib.Path(os.environ["RUNNER_TEMP"])
     started = time.monotonic()
     if engine == "stock":
@@ -95,6 +132,8 @@ def build_apk(engine, seed):
             f"--remote_accept_cached={str(not seed).lower()}",
             f"--remote_upload_local_results={str(seed).lower()}",
         ]
+        if profile is not None:
+            command.append(f"--profile={profile}")
         with tempfile.TemporaryFile() as stream:
             result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
             elapsed = time.monotonic() - started
@@ -129,6 +168,7 @@ def main():
     build = sub.add_parser("build")
     build.add_argument("--engine", choices=("stock", "bazel"), required=True)
     build.add_argument("--seed", action="store_true")
+    build.add_argument("--profile", type=pathlib.Path)
     preflight = sub.add_parser("validate-preflight")
     preflight.add_argument("--inputs", default=".github/android-cold-benchmark-inputs.json")
     preflight.add_argument("--validator", required=True)
@@ -136,6 +176,11 @@ def main():
     validate = sub.add_parser("validate-apk")
     validate.add_argument("--validator", required=True)
     validate.add_argument("--apk", required=True)
+    edit = sub.add_parser("apply-edit")
+    edit.add_argument("--app", required=True)
+    edit_validate = sub.add_parser("validate-edit-apk")
+    edit_validate.add_argument("--validator", required=True)
+    edit_validate.add_argument("--apk", required=True)
     row = sub.add_parser("write-row")
     row.add_argument("--inputs", default=".github/android-cold-benchmark-inputs.json")
     row.add_argument("--validator", required=True)
@@ -155,6 +200,13 @@ def main():
         return
     if args.command == "validate-apk":
         inspect_apk(args.validator, pathlib.Path(args.apk))
+        return
+    if args.command == "apply-edit":
+        apply_edit(args.app)
+        return
+    if args.command == "validate-edit-apk":
+        _, kernel_sha = validate_edit_apk(args.validator, args.apk)
+        print(f"Edited kernel SHA-256: {kernel_sha}")
         return
     if args.command == "write-remote-rc":
         host = line_value("cache host", os.getenv("BAZEL_CACHE_HOST", ""))
@@ -184,12 +236,12 @@ def main():
         scrub_path.chmod(0o600)
         return
     if args.command == "build":
-        build_apk(args.engine, args.seed)
+        build_apk(args.engine, args.seed, args.profile)
         return
     data = inputs(args.inputs)
-    apk = pathlib.Path(args.apk) if args.command in ("validate-preflight", "write-row") else None
-    digest = inspect_apk(args.validator, apk)[0] if apk is not None else None
+    apk = pathlib.Path(args.apk)
     if args.command == "validate-preflight":
+        digest = inspect_apk(args.validator, apk)[0]
         if digest != data["bazel_apk_sha256"]:
             fail("Bazel APK SHA256 differs from successful preflight")
         return
@@ -197,8 +249,9 @@ def main():
         fail("attempt must be positive and build-seconds finite and nonnegative")
     if not args.image or args.cpus < 1 or args.mem_kib < 1:
         fail("runner image, CPU count, and memory must be nonempty/positive")
-    if args.engine == "bazel" and digest != data["bazel_apk_sha256"]:
-        fail("Bazel APK SHA256 differs from successful preflight")
+    digest, kernel_sha = validate_edit_apk(args.validator, apk)
+    if args.engine == "bazel" and digest == data["bazel_apk_sha256"]:
+        fail("edited Bazel APK is unchanged from the seed")
     if args.engine == "bazel" and (args.remote_hits is None or args.remote_hits < 0):
         fail("Bazel rows require a nonnegative remote hit count")
     if args.engine == "stock" and args.remote_hits is not None:
@@ -211,6 +264,7 @@ def main():
         "rules_sha": data["rules_sha"],
         "sha256": digest,
         "unsigned_sha256": unsigned_sha(apk),
+        "kernel_sha256": kernel_sha,
         "build_seconds": args.build_seconds,
         "runner": {"image": args.image, "cpus": args.cpus, "mem_kib": args.mem_kib},
         "cache": {"seed_restored": True} if args.engine == "stock" else {"remote_hits": args.remote_hits},
