@@ -44,7 +44,7 @@ jobs:
         working-directory: app
         run: test -s MODULE.bazel.lock
       - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
-      - uses: actions/setup-java@b843ebf9b913146b38da2aa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
           java-version: '17'
