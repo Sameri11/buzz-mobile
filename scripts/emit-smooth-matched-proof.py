@@ -110,6 +110,7 @@ def main():
         "apk_sha256": digest.hexdigest(),
         "unsigned_sha256": helpers["unsigned_sha"](apk_path),
         "apk_bytes": apk_path.stat().st_size,
+        "build_seconds": build_seconds,
         "validated_seconds": validated_seconds,
         "image": image,
         "cpus": runner.get("cpu_count"),
