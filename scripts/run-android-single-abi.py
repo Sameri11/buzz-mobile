@@ -55,10 +55,10 @@ def stock_command(app):
         return time.monotonic() - start
 
 
-def apk_proof(apk):
+def apk_proof(apk, *, entry_hashes=None):
     parity = runpy.run_path(str(ROOT / "scripts/validate-android-build-parity.py"))
     digest, permissions, assets = parity["inspect_abis"](apk, {ABI: parity["EXPECTED_ABIS"][ABI]})
-    return {"apk_sha256": digest, "unsigned_sha256": WARM["unsigned_sha"](apk),
+    return {"apk_sha256": digest, "unsigned_sha256": WARM["unsigned_sha"](apk, entry_hashes=entry_hashes),
             "apk_bytes": apk.stat().st_size, "permissions": sorted(permissions), "flutter_assets": sorted(assets)}
 
 
@@ -66,9 +66,10 @@ def measure(app, engine, stage, runner_temp):
     if engine == "stock":
         start = time.monotonic()
         build_seconds = stock_command(app)
-        proof = apk_proof(app / "build/app/outputs/flutter-apk/app-debug.apk")
+        entry_hashes = {}
+        proof = apk_proof(app / "build/app/outputs/flutter-apk/app-debug.apk", entry_hashes=entry_hashes)
         return {**proof, "build_seconds": build_seconds, "validated_seconds": time.monotonic() - start,
-                "remote_action_hits": None}
+                "remote_action_hits": None, "unsigned_entries": entry_hashes}
 
     cache_ops = runpy.run_path(str(ROOT / "scripts/run-android-repository-cache.py"))
     with tempfile.TemporaryDirectory(prefix="single-abi-bazel-", dir=runner_temp) as scratch:

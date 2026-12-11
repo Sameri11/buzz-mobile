@@ -48,7 +48,7 @@ def inspect_apk(validator, apk):
     return runpy.run_path(str(validator))["inspect"](str(apk))
 
 
-def unsigned_sha(path):
+def unsigned_sha(path, *, entry_hashes=None):
     digest = hashlib.sha256()
     with zipfile.ZipFile(path) as apk:
         for info in sorted(apk.infolist(), key=lambda item: item.filename):
@@ -60,9 +60,14 @@ def unsigned_sha(path):
             digest.update(len(encoded_name).to_bytes(8, "big"))
             digest.update(encoded_name)
             digest.update(info.file_size.to_bytes(8, "big"))
+            entry_digest = hashlib.sha256() if entry_hashes is not None else None
             with apk.open(info) as entry:
                 for block in iter(lambda: entry.read(1024 * 1024), b""):
                     digest.update(block)
+                    if entry_digest is not None:
+                        entry_digest.update(block)
+            if entry_digest is not None:
+                entry_hashes[name] = entry_digest.hexdigest()
     return digest.hexdigest()
 
 

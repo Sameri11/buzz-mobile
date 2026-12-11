@@ -94,6 +94,8 @@ jobs:
     needs: preflight
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    env:
+      STOCK_APP_DIR: ${{ github.ref_name == 'buzz-android-single-abi' && 'stock-app' || 'app' }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -105,7 +107,7 @@ jobs:
         with:
           repository: Sameri11/buzz-mobile
           ref: ${{ steps.inputs.outputs.app_sha }}
-          path: app
+          path: ${{ env.STOCK_APP_DIR }}
           persist-credentials: false
       - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -120,7 +122,7 @@ jobs:
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
           echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
       - name: Prepare stock dependencies
-        working-directory: app
+        working-directory: ${{ env.STOCK_APP_DIR }}
         run: |
           set -euo pipefail
           flutter --version
@@ -129,7 +131,7 @@ jobs:
           scripts/ci-hermit-retry.sh ./bin/just --version
           scripts/ci-hermit-retry.sh ./bin/cmake --version
       - name: Build and validate stock seed APK
-        working-directory: app
+        working-directory: ${{ env.STOCK_APP_DIR }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/heads/buzz-android-single-abi ]]; then
