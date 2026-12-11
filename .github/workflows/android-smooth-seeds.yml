@@ -92,6 +92,7 @@ jobs:
         shell: bash
         env:
           HARNESS_SHA: ${{ steps.revisions.outputs.harness_sha }}
+          RULES_SHA: ${{ steps.revisions.outputs.rules_sha }}
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/toolchain.env"
