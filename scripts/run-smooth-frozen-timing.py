@@ -38,7 +38,16 @@ def main():
 
     module.collect_profile = retain_profile
     module.collect_bep = retain_bep
-    return module.main()
+    status = module.main()
+    if status:
+        try:
+            commands = module.state_load().get("commands", [])
+        except (OSError, ValueError):
+            commands = []
+        failed = next((command for command in reversed(commands) if command.get("exit_code")), None)
+        if failed is not None:
+            print(f"{failed['name']} (exit {failed['exit_code']}):\n{failed['output_tail']}", file=sys.stderr)
+    return status
 
 
 if __name__ == "__main__":
