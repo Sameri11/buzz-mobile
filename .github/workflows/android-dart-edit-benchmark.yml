@@ -2,14 +2,14 @@ name: Android warm Dart-edit benchmark
 
 on:
   push:
-    branches: [buzz-android-edit-benchmark]
+    branches: [bench-rules-ref]
 
 permissions:
   contents: read
 
 jobs:
   preflight:
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/bench-rules-ref'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -35,9 +35,9 @@ jobs:
             .name == "Android build parity preflight" and
             .head_repository.full_name == "Sameri11/buzz-mobile"
           ' "$RUNNER_TEMP/parity-run.json" >/dev/null
-      - name: Read frozen app revision
+      - name: Read frozen app and rules revisions
         id: inputs
-        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+        run: jq -r '"app_sha=\(.app_sha)", "rules_sha=\(.rules_sha)"' .github/android-cold-benchmark-inputs.json >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: Sameri11/buzz-mobile
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: Sameri11/rules_flutter
-          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          ref: ${{ steps.inputs.outputs.rules_sha }}
           path: app/.ci-rules
           persist-credentials: false
       - name: Generate the Linux module lock
@@ -153,9 +153,9 @@ jobs:
           persist-credentials: false
       - name: Require frozen benchmark inputs
         run: python3 scripts/run-android-warm-benchmark.py check-inputs
-      - name: Read frozen app revision
+      - name: Read frozen app and rules revisions
         id: inputs
-        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+        run: jq -r '"app_sha=\(.app_sha)", "rules_sha=\(.rules_sha)"' .github/android-cold-benchmark-inputs.json >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: Sameri11/buzz-mobile
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: Sameri11/rules_flutter
-          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          ref: ${{ steps.inputs.outputs.rules_sha }}
           path: app/.ci-rules
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -217,7 +217,7 @@ jobs:
 
   edit-row:
     needs: [preflight, seed-stock, seed-bazel]
-    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
+    if: github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/bench-rules-ref'
     name: edit-${{ matrix.engine }}-${{ matrix.repeat }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -236,9 +236,9 @@ jobs:
           persist-credentials: false
       - name: Require frozen benchmark inputs
         run: python3 scripts/run-android-warm-benchmark.py check-inputs
-      - name: Read frozen app revision
+      - name: Read frozen app and rules revisions
         id: inputs
-        run: echo "app_sha=$(python3 -c 'import json; print(json.load(open(".github/android-cold-benchmark-inputs.json"))["app_sha"])')" >> "$GITHUB_OUTPUT"
+        run: jq -r '"app_sha=\(.app_sha)", "rules_sha=\(.rules_sha)"' .github/android-cold-benchmark-inputs.json >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: Sameri11/buzz-mobile
@@ -249,7 +249,7 @@ jobs:
         if: matrix.engine == 'bazel'
         with:
           repository: Sameri11/rules_flutter
-          ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
+          ref: ${{ steps.inputs.outputs.rules_sha }}
           path: app/.ci-rules
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -357,32 +357,9 @@ jobs:
         if: always() && matrix.engine == 'bazel'
         run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
 
-  jvm-check:
-    needs: seed-stock
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/android-jvm-benchmark.yml
-    with:
-      expected_parent_workflow: Sameri11/buzz-mobile/.github/workflows/android-dart-edit-benchmark.yml@refs/heads/buzz-android-edit-benchmark
-
-  apk-profile:
-    needs: [preflight, seed-stock, seed-bazel]
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/android-apk-profile.yml
-    with:
-      app-ref: 392040e19274147d98c48db4b700c1fe8dff07ac
-      rules-ref: 2cacb7a65b48bef985b439216d6b045d96d14fce
-    secrets:
-      cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
-      cache-project-id: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
-      cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
-
   summary:
     needs: [preflight, seed-stock, seed-bazel, edit-row]
-    if: always() && github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/buzz-android-edit-benchmark'
+    if: always() && github.repository == 'Sameri11/buzz-mobile' && github.ref == 'refs/heads/bench-rules-ref'
     runs-on: ubuntu-26.04
     permissions:
       actions: read

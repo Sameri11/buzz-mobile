@@ -1,6 +1,6 @@
 {
   "app_sha": "392040e19274147d98c48db4b700c1fe8dff07ac",
-  "rules_sha": "2cacb7a65b48bef985b439216d6b045d96d14fce",
-  "bazel_apk_sha256": "c524527968f2687c9696f7953f982fecedde5e05095381a9a6d896461cf9faa0",
+  "rules_sha": "ee447f1941ea7f45c67d827b69584a1779fa4cd6",
+  "bazel_unsigned_sha256": "823bf2dd369d9a3655ddf700a006f76f3909ad5557973ddf3cf3671c86e39142",
   "preflight_run": 48628338484
 }

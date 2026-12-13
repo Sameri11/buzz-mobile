@@ -10,7 +10,6 @@ import re
 import statistics
 import sys
 
-RULES_SHA = "2cacb7a65b48bef985b439216d6b045d96d14fce"
 ENGINES = {"stock", "bazel"}
 HEX = re.compile(r"^[0-9a-f]{64}$")
 REV = re.compile(r"^[0-9a-f]{40}$")
@@ -54,10 +53,10 @@ def main():
     try:
         require(args.attempt > 0, "attempt must be positive")
         inputs = obj(args.inputs)
-        require(set(inputs) == {"app_sha", "rules_sha", "bazel_apk_sha256", "preflight_run"}, "inputs have wrong fields")
+        require(set(inputs) == {"app_sha", "rules_sha", "bazel_unsigned_sha256", "preflight_run"}, "inputs have wrong fields")
         require(isinstance(inputs["app_sha"], str) and REV.fullmatch(inputs["app_sha"]), "invalid app_sha")
-        require(inputs["rules_sha"] == RULES_SHA, "rules_sha differs from frozen revision")
-        require(isinstance(inputs["bazel_apk_sha256"], str) and HEX.fullmatch(inputs["bazel_apk_sha256"]), "invalid preflight hash")
+        require(isinstance(inputs["rules_sha"], str) and REV.fullmatch(inputs["rules_sha"]), "invalid rules_sha")
+        require(isinstance(inputs["bazel_unsigned_sha256"], str) and HEX.fullmatch(inputs["bazel_unsigned_sha256"]), "invalid preflight content hash")
         require(type(inputs["preflight_run"]) is int and inputs["preflight_run"] > 0, "invalid preflight_run")
         try:
             jobs_doc = json.loads(pathlib.Path(args.jobs).read_text())
@@ -138,7 +137,7 @@ def main():
 
         bazel = [r for r in rows if r["engine"] == "bazel"]
         stock = [r for r in rows if r["engine"] == "stock"]
-        require(inputs["bazel_apk_sha256"] not in {r["sha256"] for r in bazel}, "edited Bazel APK equals the unedited seed")
+        require(inputs["bazel_unsigned_sha256"] not in {r["unsigned_sha256"] for r in bazel}, "edited Bazel APK equals the unedited seed")
         require(len({r["sha256"] for r in bazel}) == 1, "edited Bazel signed APK hashes differ")
         for group in (stock, bazel):
             for key in ("unsigned_sha256", "kernel_sha256"):

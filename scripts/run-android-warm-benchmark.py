@@ -14,7 +14,6 @@ import tempfile
 import time
 import zipfile
 
-RULES_SHA = "2cacb7a65b48bef985b439216d6b045d96d14fce"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PROCESSES_RE = re.compile(r"^INFO: \d+ process(?:es)?: ([^\r\n]+)", re.MULTILINE)
 HITS_RE = re.compile(r"\b(\d+) remote cache hits?\b")
@@ -30,14 +29,14 @@ def inputs(path):
         data = json.loads(pathlib.Path(path).read_text())
     except (OSError, json.JSONDecodeError) as error:
         fail(f"cannot read benchmark inputs {path}: {error}")
-    if not isinstance(data, dict) or set(data) != {"app_sha", "rules_sha", "bazel_apk_sha256", "preflight_run"}:
+    if not isinstance(data, dict) or set(data) != {"app_sha", "rules_sha", "bazel_unsigned_sha256", "preflight_run"}:
         fail("benchmark inputs have an unexpected schema")
     if not isinstance(data["app_sha"], str) or not SHA_RE.fullmatch(data["app_sha"]):
         fail("app_sha must be a full lowercase 40-character commit SHA")
-    if data["rules_sha"] != RULES_SHA:
-        fail(f"rules_sha must be the frozen rules revision {RULES_SHA}")
-    if not isinstance(data["bazel_apk_sha256"], str) or not APK_SHA_RE.fullmatch(data["bazel_apk_sha256"]):
-        fail("bazel_apk_sha256 must be a lowercase 64-character SHA-256")
+    if not isinstance(data["rules_sha"], str) or not SHA_RE.fullmatch(data["rules_sha"]):
+        fail("rules_sha must be a full lowercase 40-character commit SHA")
+    if not isinstance(data["bazel_unsigned_sha256"], str) or not APK_SHA_RE.fullmatch(data["bazel_unsigned_sha256"]):
+        fail("bazel_unsigned_sha256 must be a lowercase 64-character SHA-256")
     if type(data["preflight_run"]) is not int or data["preflight_run"] < 1:
         fail("preflight_run must be a positive integer")
     return data
@@ -66,6 +65,17 @@ def unsigned_sha(path):
     return digest.hexdigest()
 
 
+def kernel_layout(path):
+    with zipfile.ZipFile(path) as apk:
+        entries = apk.infolist()
+    indexes = [index for index, info in enumerate(entries) if info.filename == KERNEL_ENTRY]
+    if len(indexes) != 1:
+        fail(f"APK has {len(indexes)} {KERNEL_ENTRY} entries")
+    info = entries[indexes[0]]
+    method = {zipfile.ZIP_STORED: "stored", zipfile.ZIP_DEFLATED: "deflated"}.get(info.compress_type, str(info.compress_type))
+    print(f"{path}: kernel entry {indexes[0] + 1} of {len(entries)}, {method}, {info.compress_size} bytes in ZIP")
+
+
 def line_value(name, value):
     if not value or "\n" in value or "\r" in value:
         fail(f"{name} must be nonempty and single-line")
@@ -74,6 +84,8 @@ def line_value(name, value):
 
 def remote_hits(log):
     summaries = PROCESSES_RE.findall(log)
+    if summaries:
+        print(f"Bazel processes: {summaries[-1]}")
     hits = HITS_RE.search(summaries[-1]) if summaries else None
     return int(hits[1]) if hits else 0
 
@@ -242,15 +254,20 @@ def main():
     apk = pathlib.Path(args.apk)
     if args.command == "validate-preflight":
         digest = inspect_apk(args.validator, apk)[0]
-        if digest != data["bazel_apk_sha256"]:
-            fail("Bazel APK SHA256 differs from successful preflight")
+        unsigned = unsigned_sha(apk)
+        print(f"{apk}: signed SHA256={digest}; unsigned content SHA256={unsigned}")
+        kernel_layout(apk)
+        if unsigned != data["bazel_unsigned_sha256"]:
+            fail("Bazel APK content differs from successful preflight")
         return
     if args.attempt < 1 or not math.isfinite(args.build_seconds) or args.build_seconds < 0:
         fail("attempt must be positive and build-seconds finite and nonnegative")
     if not args.image or args.cpus < 1 or args.mem_kib < 1:
         fail("runner image, CPU count, and memory must be nonempty/positive")
     digest, kernel_sha = validate_edit_apk(args.validator, apk)
-    if args.engine == "bazel" and digest == data["bazel_apk_sha256"]:
+    unsigned = unsigned_sha(apk)
+    kernel_layout(apk)
+    if args.engine == "bazel" and unsigned == data["bazel_unsigned_sha256"]:
         fail("edited Bazel APK is unchanged from the seed")
     if args.engine == "bazel" and (args.remote_hits is None or args.remote_hits < 0):
         fail("Bazel rows require a nonnegative remote hit count")
@@ -263,7 +280,7 @@ def main():
         "app_sha": data["app_sha"],
         "rules_sha": data["rules_sha"],
         "sha256": digest,
-        "unsigned_sha256": unsigned_sha(apk),
+        "unsigned_sha256": unsigned,
         "kernel_sha256": kernel_sha,
         "build_seconds": args.build_seconds,
         "runner": {"image": args.image, "cpus": args.cpus, "mem_kib": args.mem_kib},
