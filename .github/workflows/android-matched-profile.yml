@@ -269,7 +269,8 @@ jobs:
               python3 scripts/profile-smooth-analysis.py --trace-dir "$EVIDENCE/smooth-analysis" --output "$EVIDENCE/smooth-analysis.json"
           )
           if [[ "$FIRST" == buzz ]]; then buzz; smooth; else smooth; buzz; fi
-      - name: Refuse to publish credentials
+      # Withhold any file that carries a credential value, publish the rest, then fail the job.
+      - name: Withhold files carrying credentials
         id: scan
         if: always()
         env:
@@ -279,11 +280,13 @@ jobs:
         run: |
           python3 - <<'PY'
           import gzip, os, pathlib, subprocess, sys
-          secrets = [os.environ[k].encode() for k in ("BAZEL_CACHE_HOST", "BAZEL_CACHE_PROJECT_ID", "BAZEL_CACHE_TOKEN_RW")]
-          if not all(secrets):
+          names = ("BAZEL_CACHE_HOST", "BAZEL_CACHE_PROJECT_ID", "BAZEL_CACHE_TOKEN_RW")
+          secrets = {name: os.environ[name].encode() for name in names}
+          if not all(secrets.values()):
               sys.exit("credentials are unavailable for the scan")
-          leaked = []
-          for path in sorted(pathlib.Path(os.environ["EVIDENCE"]).rglob("*")):
+          root = pathlib.Path(os.environ["EVIDENCE"])
+          withheld = []
+          for path in sorted(root.rglob("*")):
               if not path.is_file():
                   continue
               if path.suffix == ".gz":
@@ -292,11 +295,16 @@ jobs:
                   data = subprocess.run(["zstd", "-dc", str(path)], check=True, capture_output=True).stdout
               else:
                   data = path.read_bytes()
-              print(f"{path.relative_to(os.environ['EVIDENCE'])}: {path.stat().st_size} bytes")
-              if any(secret in data for secret in secrets):
-                  leaked.append(path.name)
-          if leaked:
-              sys.exit(f"credential material found in {leaked}")
+              found = [name for name, secret in secrets.items() if secret in data]
+              print(f"{path.relative_to(root)}: {path.stat().st_size} bytes")
+              if found:
+                  withheld.append(f"{path.relative_to(root)} ({', '.join(found)})")
+                  path.unlink()
+          (root / "withheld.txt").write_text("".join(f"{row}\n" for row in withheld))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"withheld={len(withheld)}", file=output)
+          for row in withheld:
+              print(f"withheld {row}")
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.scan.outcome == 'success'
@@ -305,3 +313,10 @@ jobs:
           path: ${{ runner.temp }}/profile-evidence
           if-no-files-found: error
           retention-days: 14
+      - name: Fail when files were withheld
+        if: always() && steps.scan.outputs.withheld != '0'
+        env:
+          WITHHELD: ${{ steps.scan.outputs.withheld }}
+        run: |
+          echo "withheld files: ${WITHHELD:-scan did not finish}" >&2
+          exit 1

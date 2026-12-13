@@ -180,13 +180,18 @@ def trace_flags(trace_dir):
 
 
 def retain_build_metrics(bep, output):
-    # The full event stream repeats the command line, including the cache credential.
+    # The full event stream repeats the command line, including the cache credential, and tool-log
+    # URIs name the cache host and instance, so keep only metrics and inline tool-log contents.
     kept = []
     with pathlib.Path(bep).open() as stream:
         for line in stream:
             event = json.loads(line)
             if {"buildMetrics", "buildToolLogs", "buildFinished"} & set(event.get("id", {})):
                 event.pop("children", None)
+                logs = event.get("buildToolLogs", {}).get("log")
+                if logs is not None:
+                    event["buildToolLogs"]["log"] = [
+                        {"name": log.get("name"), "contents": log["contents"]} for log in logs if "contents" in log]
                 kept.append(event)
     pathlib.Path(output).write_text(json.dumps(kept, sort_keys=True) + "\n")
 
