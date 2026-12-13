@@ -1,0 +1,307 @@
+name: Android matched Bazel profile
+
+# Full Bazel traces of the matched Buzz and Smooth warm x86_64 builds on one VM.
+
+on:
+  push:
+    branches: [buzz-smooth-android-profile]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  buzz-lock:
+    if: github.repository == 'Sameri11/buzz-mobile'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Read frozen revisions
+        id: inputs
+        run: |
+          echo "app_sha=$(jq -r .app_sha .github/android-cold-benchmark-inputs.json)" >> "$GITHUB_OUTPUT"
+          echo "rules_sha=$(jq -r .rules_sha .github/android-cold-benchmark-inputs.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: ${{ steps.inputs.outputs.rules_sha }}
+          path: app/.ci-rules
+          persist-credentials: false
+      - name: Generate the Linux module lock
+        working-directory: app
+        run: |
+          set -euo pipefail
+          bazel_apk=(//android/app:buzz '--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a' -c fastbuild --@rules_flutter_core//flutter:mode=debug --disk_cache= --remote_cache= --noremote_accept_cached --noremote_upload_local_results)
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --nobuild --lockfile_mode=update
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app/MODULE.bazel.lock
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  buzz-seed:
+    needs: buzz-lock
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Read frozen revisions
+        id: inputs
+        run: |
+          echo "app_sha=$(jq -r .app_sha .github/android-cold-benchmark-inputs.json)" >> "$GITHUB_OUTPUT"
+          echo "rules_sha=$(jq -r .rules_sha .github/android-cold-benchmark-inputs.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: ${{ steps.inputs.outputs.rules_sha }}
+          path: app/.ci-rules
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app
+      - name: Verify supplied Linux module lock
+        working-directory: app
+        run: test -s MODULE.bazel.lock
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Configure run-isolated remote cache
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run-android-warm-benchmark.py write-remote-rc \
+            --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
+      - name: Build and validate Bazel seed APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"' EXIT
+          python3 ../scripts/run-android-single-abi.py --engine bazel --stage seed --app . --output "$RUNNER_TEMP/seed-bazel.json"
+      - name: Delete remote credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: buzz-single-abi-seed-bazel
+          path: ${{ runner.temp }}/seed-bazel.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  smooth-seeds:
+    if: github.repository == 'Sameri11/buzz-mobile'
+    uses: ./.github/workflows/android-smooth-seeds.yml
+    secrets:
+      BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+      BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+      BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+
+  profile:
+    needs: [buzz-seed, smooth-seeds]
+    name: profile-block-${{ matrix.block }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - block: 1
+            first: buzz
+          - block: 2
+            first: smooth
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: buzz-single-abi-seed-bazel
+          path: ${{ runner.temp }}/buzz-seed
+      - name: Record runner
+        run: |
+          set -euo pipefail
+          EVIDENCE="$RUNNER_TEMP/profile-evidence"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          {
+            echo "block=${{ matrix.block }} first=${{ matrix.first }}"
+            echo "image=$ImageOS/$ImageVersion cpus=$(nproc)"
+            grep MemTotal /proc/meminfo
+            df -h "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
+          } > "$EVIDENCE/runner.txt"
+          cat "$EVIDENCE/runner.txt"
+      - name: Buzz warm build (first)
+        if: matrix.first == 'buzz'
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          proof: ${{ runner.temp }}/profile-evidence/buzz-warm.json
+          diagnostics: ${{ runner.temp }}/profile-evidence/buzz-warm-diagnostics.json
+          trace-dir: ${{ runner.temp }}/profile-evidence/buzz-warm
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Smooth warm build
+        uses: ./.github/actions/matched-smooth-android
+        with:
+          engine: bazel
+          stage: warm
+          proof: ${{ runner.temp }}/profile-evidence/smooth-warm.json
+          diagnostics: ${{ runner.temp }}/profile-evidence/smooth-warm-diagnostics.json
+          trace-dir: ${{ runner.temp }}/profile-evidence/smooth-warm
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Buzz warm build (second)
+        if: matrix.first == 'smooth'
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          proof: ${{ runner.temp }}/profile-evidence/buzz-warm.json
+          diagnostics: ${{ runner.temp }}/profile-evidence/buzz-warm-diagnostics.json
+          trace-dir: ${{ runner.temp }}/profile-evidence/buzz-warm
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Require warm APKs to reproduce their seeds
+        run: |
+          set -euo pipefail
+          for pair in "$RUNNER_TEMP/buzz-seed/seed-bazel.json:$EVIDENCE/buzz-warm.json" \
+                      "$RUNNER_TEMP/smooth-bazel/smooth-seed/seed-bazel.json:$EVIDENCE/smooth-warm.json"; do
+            seed="${pair%%:*}" warm="${pair#*:}"
+            test "$(jq -er .apk_sha256 "$seed")" = "$(jq -er .apk_sha256 "$warm")"
+            jq -e '.remote_action_hits > 0' "$warm" >/dev/null
+          done
+      # Analysis-only passes follow both warm builds, in the same app order, each in a fresh output base.
+      - name: Analysis-only passes
+        env:
+          FIRST: ${{ matrix.first }}
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/smooth-bazel"
+          trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto" "$work/apk-timing/remote-cache.bazelrc" "$work/apk-timing/remote-scrubbing.textproto"' EXIT
+          buzz() {
+            python3 scripts/run-android-warm-benchmark.py write-remote-rc \
+              --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
+              --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+              --workflow-sha "$GITHUB_WORKFLOW_SHA"
+            python3 scripts/run-android-single-abi.py --engine bazel --stage warm --analysis-only --app app \
+              --output "$EVIDENCE/buzz-analysis.json" --trace-dir "$EVIDENCE/buzz-analysis"
+            rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
+          }
+          smooth() (
+            source "$work/toolchain.env"
+            harness_sha="$(jq -r .harness_sha .github/android-matched-smooth-inputs.json)"
+            env RUNNER_TEMP="$work" APK_APP_ROOT="$GITHUB_WORKSPACE/app-smooth-bazel" \
+              SMOOTH_HARNESS_ROOT="$GITHUB_WORKSPACE/benchmark-source-smooth-bazel" \
+              FLUTTER_ROOT="$work/flutter" PUB_CACHE="$work/cache-state/pub" BAZELISK_HOME="$work/cache-state/bazelisk" \
+              JAVA_HOME="$JAVA_HOME_17_X64" APK_BAZEL_JOBS=128 GITHUB_SHA="$harness_sha" \
+              GITHUB_RUN_ID="$((GITHUB_RUN_ID + 1000000000000))" RULES_SHA="$(jq -r .rules_sha .github/android-matched-smooth-inputs.json)" \
+              python3 scripts/profile-smooth-analysis.py --trace-dir "$EVIDENCE/smooth-analysis" --output "$EVIDENCE/smooth-analysis.json"
+          )
+          if [[ "$FIRST" == buzz ]]; then buzz; smooth; else smooth; buzz; fi
+      - name: Refuse to publish credentials
+        id: scan
+        if: always()
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+        run: |
+          python3 - <<'PY'
+          import gzip, os, pathlib, subprocess, sys
+          secrets = [os.environ[k].encode() for k in ("BAZEL_CACHE_HOST", "BAZEL_CACHE_PROJECT_ID", "BAZEL_CACHE_TOKEN_RW")]
+          if not all(secrets):
+              sys.exit("credentials are unavailable for the scan")
+          leaked = []
+          for path in sorted(pathlib.Path(os.environ["EVIDENCE"]).rglob("*")):
+              if not path.is_file():
+                  continue
+              if path.suffix == ".gz":
+                  data = gzip.decompress(path.read_bytes())
+              elif path.suffix == ".zst":
+                  data = subprocess.run(["zstd", "-dc", str(path)], check=True, capture_output=True).stdout
+              else:
+                  data = path.read_bytes()
+              print(f"{path.relative_to(os.environ['EVIDENCE'])}: {path.stat().st_size} bytes")
+              if any(secret in data for secret in secrets):
+                  leaked.append(path.name)
+          if leaked:
+              sys.exit(f"credential material found in {leaked}")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.scan.outcome == 'success'
+        with:
+          name: android-profile-block-${{ matrix.block }}
+          path: ${{ runner.temp }}/profile-evidence
+          if-no-files-found: error
+          retention-days: 14

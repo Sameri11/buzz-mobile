@@ -55,6 +55,10 @@ def verify_debug_signature(path):
 
 
 def inspect(path):
+    return inspect_abis(path, EXPECTED_ABIS)
+
+
+def inspect_abis(path, expected_abis):
     path = pathlib.Path(path)
     require(path.is_file(), f"missing APK: {path}")
     with path.open("rb") as file:
@@ -72,9 +76,9 @@ def inspect(path):
             if name.startswith("lib/") and name.endswith(".so"):
                 _, abi, lib = name.split("/", 2)
                 abi_libs.setdefault(abi, set()).add(lib)
-        require(abi_libs.keys() == EXPECTED_ABIS.keys(),
-                f"{path}: native ABIs {sorted(abi_libs)}, expected {sorted(EXPECTED_ABIS)}")
-        for abi, (expected_class, expected_machine, dart_abi) in EXPECTED_ABIS.items():
+        require(abi_libs.keys() == expected_abis.keys(),
+                f"{path}: native ABIs {sorted(abi_libs)}, expected {sorted(expected_abis)}")
+        for abi, (expected_class, expected_machine, dart_abi) in expected_abis.items():
             libs = abi_libs[abi]
             require(REQUIRED_LIBS <= libs, f"{path}: {abi} lacks libraries: {sorted(REQUIRED_LIBS - libs)}")
             mappings = code_assets.get(dart_abi, {})
@@ -98,7 +102,7 @@ def inspect(path):
         require(re.search(rf'android:name[^\n]*="{re.escape(name)}"[^\n]*\n\s*A: android:value[^\n]*=\(type 0x12\)0x0\b', xml),
                 f"{path}: {name} is not explicitly disabled")
     subject = verify_debug_signature(path)
-    print(f"{path}: ABIs={','.join(EXPECTED_ABIS)}; debuggable; signer={subject}")
+    print(f"{path}: ABIs={','.join(expected_abis)}; debuggable; signer={subject}")
     for abi, libs in sorted(abi_libs.items()):
         print(f"  {abi}: {', '.join(sorted(libs))}")
     permissions = set(re.findall(r"^uses-permission(?:-sdk-\d+)?: .*$", badging, re.M))

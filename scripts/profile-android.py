@@ -35,8 +35,14 @@ def coverage(intervals):
 
 
 def trace_summary(path):
-    with gzip.open(path, "rt") as stream:
-        events = json.load(stream)["traceEvents"]
+    with open(path, "rb") as raw:
+        compressed = raw.read(2) == b"\x1f\x8b"
+        raw.seek(0)
+        if compressed:
+            with gzip.GzipFile(fileobj=raw) as stream:
+                events = json.load(stream)["traceEvents"]
+        else:
+            events = json.load(raw)["traceEvents"]
     markers, critical = [], []
     intervals = {name: [] for name in CATEGORIES.values()}
     profile_end = 0

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Build and validate one frozen stock or Bazel x86-64 Buzz APK."""
+
+import argparse
+import json
+import os
+import pathlib
+import runpy
+import subprocess
+import tempfile
+import time
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WARM = runpy.run_path(str(ROOT / "scripts/run-android-warm-benchmark.py"))
+ABI = "x86_64"
+
+
+STOCK_ABI_FILTER = """
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                android.defaultConfig.ndk.abiFilters.clear()
+                android.defaultConfig.ndk.abiFilters.add('x86_64')
+            }
+        }
+    }
+}
+"""
+
+
+def check_revision(path, expected):
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=path, text=True).strip()
+    if revision != expected:
+        raise SystemExit(f"{path.name} does not match the frozen revision")
+
+
+def stock_command(app):
+    env = os.environ.copy()
+    if env.get("BUZZ_PUSH_GATEWAY_URL"):
+        raise SystemExit("Single-ABI comparison does not use a push gateway override")
+    gradle_home = pathlib.Path(env.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle"))
+    init_dir = gradle_home / "init.d"
+    init_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", prefix="buzz-single-abi-", suffix=".gradle", dir=init_dir) as init:
+        init.write(STOCK_ABI_FILTER)
+        init.flush()
+        start = time.monotonic()
+        subprocess.run(["./scripts/mobile-worktree-overrides.sh"], cwd=app, check=True)
+        env.pop("GIT_DIR", None)
+        env.pop("GIT_WORK_TREE", None)
+        subprocess.run(["flutter", "build", "apk", "--debug", "--no-pub", "--target-platform=android-x64"],
+                       cwd=app, env=env, check=True)
+        return time.monotonic() - start
+
+
+def apk_proof(apk, *, entry_hashes=None):
+    parity = runpy.run_path(str(ROOT / "scripts/validate-android-build-parity.py"))
+    digest, permissions, assets = parity["inspect_abis"](apk, {ABI: parity["EXPECTED_ABIS"][ABI]})
+    return {"apk_sha256": digest, "unsigned_sha256": WARM["unsigned_sha"](apk, entry_hashes=entry_hashes),
+            "apk_bytes": apk.stat().st_size, "permissions": sorted(permissions), "flutter_assets": sorted(assets)}
+
+
+def collect_diagnostics(apk, output, *, profile=None, bep=None):
+    command = ["python3", str(ROOT / "scripts/collect-android-matched-diagnostics.py"),
+               "--apk", str(apk), "--output", str(output)]
+    if profile is not None:
+        command += ["--profile", str(profile)]
+    if bep is not None:
+        command += ["--bep", str(bep)]
+    subprocess.run(command, check=True)
+
+def measure(app, engine, stage, runner_temp, diagnostics=None, trace_dir=None, analysis_only=False):
+    if engine == "stock":
+        start = time.monotonic()
+        build_seconds = stock_command(app)
+        entry_hashes = {}
+        apk = app / "build/app/outputs/flutter-apk/app-debug.apk"
+        proof = apk_proof(apk, entry_hashes=entry_hashes)
+        validated_seconds = time.monotonic() - start
+        if diagnostics is not None:
+            collect_diagnostics(apk, diagnostics)
+        return {**proof, "build_seconds": build_seconds, "validated_seconds": validated_seconds,
+                "remote_action_hits": None, "unsigned_entries": entry_hashes}
+
+    cache_ops = runpy.run_path(str(ROOT / "scripts/run-android-repository-cache.py"))
+    with tempfile.TemporaryDirectory(prefix="single-abi-bazel-", dir=runner_temp) as scratch:
+        root = pathlib.Path(scratch)
+        output_base, repo_cache = root / "output", root / "repositories"
+        if trace_dir is not None:
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            profile = trace_dir / "profile.json.gz"
+        else:
+            profile = root / "matched-bazel-profile.json.gz" if diagnostics is not None else None
+        bep = root / "matched-bazel-bep.json" if diagnostics is not None or trace_dir is not None else None
+        command = WARM["bazel_command"](runner_temp, seed=stage == "seed", profile=profile,
+                                       output_base=output_base, repository_cache=repo_cache,
+                                       android_platforms=f"@rules_android//:{ABI}")
+        if bep is not None:
+            command += [f"--build_event_json_file={bep}", "--remote_download_outputs=toplevel"]
+        if trace_dir is not None:
+            command += WARM["trace_flags"](trace_dir)
+        if analysis_only:
+            command.append("--nobuild")
+        try:
+            start = time.monotonic()
+            build_seconds, hits = WARM["run_bazel"](
+                command, cwd=app, log_path=trace_dir / "console.log" if trace_dir is not None else None)
+            print(f"Bazel remote action hits: {hits}", flush=True)
+            if trace_dir is not None:
+                WARM["retain_build_metrics"](bep, trace_dir / "build-metrics.json")
+            if analysis_only:
+                if hits:
+                    raise SystemExit("Analysis-only pass unexpectedly ran actions")
+                return {"build_seconds": build_seconds, "remote_action_hits": hits, "analysis_only": True}
+            if (stage == "warm") != (hits > 0):
+                raise SystemExit(f"Unexpected remote action cache reuse for {stage}")
+            apk = app / "bazel-bin/android/app/buzz.apk"
+            proof = apk_proof(apk)
+            validated_seconds = time.monotonic() - start
+            if diagnostics is not None:
+                collect_diagnostics(apk, diagnostics, profile=profile, bep=bep)
+            return {**proof, "build_seconds": build_seconds, "validated_seconds": validated_seconds,
+                    "remote_action_hits": hits}
+        finally:
+            cache_ops["reset_output_base"](app, output_base)
+            if repo_cache.exists():
+                cache_ops["remove_tree"](repo_cache)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", choices=("stock", "bazel"), required=True)
+    parser.add_argument("--stage", choices=("seed", "warm"), required=True)
+    parser.add_argument("--app", type=pathlib.Path, required=True)
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--diagnostics", type=pathlib.Path)
+    parser.add_argument("--trace-dir", type=pathlib.Path, help="Keep the full profile, execution log and metrics here")
+    parser.add_argument("--analysis-only", action="store_true", help="Load and analyze with --nobuild; no APK")
+    args = parser.parse_args()
+    if args.analysis_only and (args.engine != "bazel" or args.stage != "warm" or args.diagnostics is not None):
+        parser.error("--analysis-only needs a warm Bazel leg without APK diagnostics")
+    app = args.app.resolve()
+    runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+    inputs = WARM["inputs"](ROOT / ".github/android-cold-benchmark-inputs.json")
+    check_revision(app, inputs["app_sha"])
+    if args.engine == "bazel":
+        check_revision(app / ".ci-rules", inputs["rules_sha"])
+
+    trace_dir = args.trace_dir.resolve() if args.trace_dir is not None else None
+    proof = measure(app, args.engine, args.stage, runner_temp, args.diagnostics, trace_dir, args.analysis_only)
+    proof.update(run_id=int(os.environ["GITHUB_RUN_ID"]), attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                 engine=args.engine, stage=args.stage, abi=ABI, app_sha=inputs["app_sha"], rules_sha=inputs["rules_sha"],
+                 image=f"{os.environ['ImageOS']}/{os.environ['ImageVersion']}", cpus=os.cpu_count(),
+                 mem_kib=int(pathlib.Path("/proc/meminfo").read_text().split("MemTotal:", 1)[1].split()[0]))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(proof, sort_keys=True, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()

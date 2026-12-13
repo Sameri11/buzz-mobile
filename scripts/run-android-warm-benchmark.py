@@ -47,7 +47,7 @@ def inspect_apk(validator, apk):
     return runpy.run_path(str(validator))["inspect"](str(apk))
 
 
-def unsigned_sha(path):
+def unsigned_sha(path, *, entry_hashes=None):
     digest = hashlib.sha256()
     with zipfile.ZipFile(path) as apk:
         for info in sorted(apk.infolist(), key=lambda item: item.filename):
@@ -59,9 +59,14 @@ def unsigned_sha(path):
             digest.update(len(encoded_name).to_bytes(8, "big"))
             digest.update(encoded_name)
             digest.update(info.file_size.to_bytes(8, "big"))
+            entry_digest = hashlib.sha256() if entry_hashes is not None else None
             with apk.open(info) as entry:
                 for block in iter(lambda: entry.read(1024 * 1024), b""):
                     digest.update(block)
+                    if entry_digest is not None:
+                        entry_digest.update(block)
+            if entry_digest is not None:
+                entry_hashes[name] = entry_digest.hexdigest()
     return digest.hexdigest()
 
 
@@ -127,37 +132,91 @@ def validate_edit_apk(validator, apk):
     return digest, kernel_digest.hexdigest()
 
 
+def bazel_startup(output_base=None):
+    command = ["bazelisk", "--nosystem_rc", "--nohome_rc"]
+    if output_base is not None:
+        command.append(f"--output_base={output_base}")
+    return command
+
+
+def bazel_command(temp, *, seed=False, profile=None, output_base=None, repository_cache=None,
+                  prewarm=False,
+                  android_platforms="@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a"):
+    command = bazel_startup(output_base)
+    if not prewarm:
+        command.append(f"--bazelrc={temp / 'remote-cache.bazelrc'}")
+    command += [
+        "build", "//android/app:buzz",
+        f"--android_platforms={android_platforms}",
+        "-c", "fastbuild", "--@rules_flutter_core//flutter:mode=debug",
+        "--lockfile_mode=error", "--disk_cache=", "--remote_executor=", "--noremote_cache_async",
+        f"--remote_accept_cached={str(not seed and not prewarm).lower()}",
+        f"--remote_upload_local_results={str(seed).lower()}",
+    ]
+    if prewarm:
+        command += ["--remote_cache=", "--nobuild"]
+    else:
+        command.append(f"--experimental_remote_scrubbing_config={temp / 'remote-scrubbing.textproto'}")
+    if repository_cache is not None:
+        command += [f"--repository_cache={repository_cache}",
+                    f"--repo_contents_cache={repository_cache / 'contents'}"]
+    if profile is not None:
+        command.append(f"--profile={profile}")
+    return command
+
+
+# Full-detail trace options shared by both apps' attribution builds.
+TRACE_FLAGS = (
+    "--noslim_profile",
+    "--experimental_profile_include_target_label",
+    "--experimental_profile_include_primary_output",
+    "--experimental_collect_load_average_in_profiler",
+    "--experimental_collect_system_network_usage",
+)
+
+
+def trace_flags(trace_dir):
+    return [*TRACE_FLAGS, f"--execution_log_compact_file={pathlib.Path(trace_dir) / 'execution-log.zst'}"]
+
+
+def retain_build_metrics(bep, output):
+    # The full event stream repeats the command line, including the cache credential.
+    kept = []
+    with pathlib.Path(bep).open() as stream:
+        for line in stream:
+            event = json.loads(line)
+            if {"buildMetrics", "buildToolLogs", "buildFinished"} & set(event.get("id", {})):
+                event.pop("children", None)
+                kept.append(event)
+    pathlib.Path(output).write_text(json.dumps(kept, sort_keys=True) + "\n")
+
+
+def run_bazel(command, *, cwd=None, log_path=None):
+    with tempfile.TemporaryFile() as stream:
+        started = time.monotonic()
+        result = subprocess.run(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT)
+        elapsed = time.monotonic() - started
+        stream.seek(0)
+        log = stream.read().decode(errors="replace")
+    if log_path is not None:
+        pathlib.Path(log_path).write_text(log)
+    statuses = ("UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAVAILABLE")
+    issues = ", ".join(status for status in statuses if status in log)
+    if result.returncode:
+        fail(f"Bazel failed with exit {result.returncode}; cache status: {issues or 'not reported'}.")
+    if issues:
+        fail(f"Bazel reported a cache RPC failure: {issues}.")
+    return elapsed, remote_hits(log)
+
+
 def build_apk(engine, seed, profile):
     temp = pathlib.Path(os.environ["RUNNER_TEMP"])
-    started = time.monotonic()
     if engine == "stock":
+        started = time.monotonic()
         subprocess.run(["just", "mobile-build-android"], check=True)
         elapsed = time.monotonic() - started
     else:
-        command = [
-            "bazelisk", "--nosystem_rc", "--nohome_rc",
-            f"--bazelrc={temp / 'remote-cache.bazelrc'}", "build", "//android/app:buzz",
-            "--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a",
-            "-c", "fastbuild", "--@rules_flutter_core//flutter:mode=debug",
-            "--lockfile_mode=error", "--disk_cache=", "--remote_executor=", "--noremote_cache_async",
-            f"--experimental_remote_scrubbing_config={temp / 'remote-scrubbing.textproto'}",
-            f"--remote_accept_cached={str(not seed).lower()}",
-            f"--remote_upload_local_results={str(seed).lower()}",
-        ]
-        if profile is not None:
-            command.append(f"--profile={profile}")
-        with tempfile.TemporaryFile() as stream:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
-            elapsed = time.monotonic() - started
-            stream.seek(0)
-            log = stream.read().decode(errors="replace")
-        statuses = ("UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAVAILABLE")
-        issues = ", ".join(status for status in statuses if status in log)
-        if result.returncode:
-            fail(f"Bazel failed with exit {result.returncode}; cache status: {issues or 'not reported'}.")
-        if issues:
-            fail(f"Bazel reported a cache RPC failure: {issues}.")
-        hits = remote_hits(log)
+        elapsed, hits = run_bazel(bazel_command(temp, seed=seed, profile=profile))
         print(f"Bazel remote action hits: {hits}")
         if not seed:
             (temp / "remote-hits").write_text(f"{hits}\n")
