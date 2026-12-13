@@ -84,6 +84,7 @@ def warm(args):
     blocks = sorted(args.blocks.glob("android-variant-block-*"))
     require(blocks, "no block artifacts")
     rows = {leg: [] for leg in LEGS}
+    stock_content = None
     for directory in blocks:
         block = read_json(directory / "block.json")
         require((block["run_id"], block["attempt"], tuple(block["order"])) == (args.run_id, args.attempt, order(block["number"])),
@@ -96,7 +97,9 @@ def warm(args):
                     f"{label}: wrong identity")
             require(all(row[key] == block[key] for key in RUNNER), f"{label}: runner differs from block")
             if engine == "stock":
-                require(row["unsigned_sha256"] == seeds["stock"]["unsigned_sha256"], f"{label}: content differs from seed")
+                # The stock seed builds in a different checkout directory, so legs are compared with each other.
+                stock_content = stock_content or row["unsigned_sha256"]
+                require(row["unsigned_sha256"] == stock_content, f"{label}: content differs from other stock legs")
             else:
                 require(row["variant"] == leg, f"{label}: wrong variant")
                 require(row["apk_sha256"] == seeds[key_set(leg)]["apk_sha256"], f"{label}: APK differs from its seed")
