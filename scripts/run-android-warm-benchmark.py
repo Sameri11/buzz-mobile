@@ -139,8 +139,23 @@ def bazel_startup(output_base=None):
     return command
 
 
+# Prefetched host or release tools in place of building protoc and the make/m4/pkgconf toolchains from source.
+PREBUILT_TOOLS = (
+    "--@@protobuf+//bazel/toolchains:prefer_prebuilt_protoc",
+    "--extra_toolchains=@rules_foreign_cc//toolchains:preinstalled_make_toolchain,"
+    "@rules_foreign_cc//toolchains:preinstalled_m4_toolchain,"
+    "@rules_foreign_cc//toolchains:preinstalled_pkgconfig_toolchain",
+)
+VARIANTS = {
+    "default": (),
+    "jobs": ("--jobs=128",),
+    "prebuilt-tools": PREBUILT_TOOLS,
+    "jobs-prebuilt-tools": ("--jobs=128", *PREBUILT_TOOLS),
+}
+
+
 def bazel_command(temp, *, seed=False, profile=None, output_base=None, repository_cache=None,
-                  prewarm=False,
+                  prewarm=False, variant="default",
                   android_platforms="@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a"):
     command = bazel_startup(output_base)
     if not prewarm:
@@ -162,7 +177,7 @@ def bazel_command(temp, *, seed=False, profile=None, output_base=None, repositor
                     f"--repo_contents_cache={repository_cache / 'contents'}"]
     if profile is not None:
         command.append(f"--profile={profile}")
-    return command
+    return [*command, *VARIANTS[variant]]
 
 
 # Full-detail trace options shared by both apps' attribution builds.
@@ -214,14 +229,14 @@ def run_bazel(command, *, cwd=None, log_path=None):
     return elapsed, remote_hits(log)
 
 
-def build_apk(engine, seed, profile):
+def build_apk(engine, seed, profile, variant):
     temp = pathlib.Path(os.environ["RUNNER_TEMP"])
     if engine == "stock":
         started = time.monotonic()
         subprocess.run(["just", "mobile-build-android"], check=True)
         elapsed = time.monotonic() - started
     else:
-        elapsed, hits = run_bazel(bazel_command(temp, seed=seed, profile=profile))
+        elapsed, hits = run_bazel(bazel_command(temp, seed=seed, profile=profile, variant=variant))
         print(f"Bazel remote action hits: {hits}")
         if not seed:
             (temp / "remote-hits").write_text(f"{hits}\n")
@@ -245,10 +260,16 @@ def main():
     build.add_argument("--engine", choices=("stock", "bazel"), required=True)
     build.add_argument("--seed", action="store_true")
     build.add_argument("--profile", type=pathlib.Path)
+    build.add_argument("--variant", choices=VARIANTS, default="default")
+    flags = sub.add_parser("variant-flags", help="Print one Bazel flag per line")
+    flags.add_argument("variant", choices=VARIANTS)
     preflight = sub.add_parser("validate-preflight")
     preflight.add_argument("--inputs", default=".github/android-cold-benchmark-inputs.json")
     preflight.add_argument("--validator", required=True)
     preflight.add_argument("--apk", required=True)
+    preflight.add_argument("--record", type=pathlib.Path, help="Write unsigned content and entry hashes here")
+    preflight.add_argument("--allow-content-change", action="store_true",
+                           help="Record a content difference instead of failing")
     validate = sub.add_parser("validate-apk")
     validate.add_argument("--validator", required=True)
     validate.add_argument("--apk", required=True)
@@ -260,6 +281,7 @@ def main():
     row = sub.add_parser("write-row")
     row.add_argument("--inputs", default=".github/android-cold-benchmark-inputs.json")
     row.add_argument("--validator", required=True)
+    row.add_argument("--variant", choices=VARIANTS)
     row.add_argument("--engine", choices=("stock", "bazel"), required=True)
     row.add_argument("--repeat", type=int, choices=(0, 1, 2), required=True)
     row.add_argument("--attempt", type=int, required=True)
@@ -311,18 +333,28 @@ def main():
         path.chmod(0o600)
         scrub_path.chmod(0o600)
         return
+    if args.command == "variant-flags":
+        print("".join(f"{flag}\n" for flag in VARIANTS[args.variant]), end="")
+        return
     if args.command == "build":
-        build_apk(args.engine, args.seed, args.profile)
+        build_apk(args.engine, args.seed, args.profile, args.variant)
         return
     data = inputs(args.inputs)
     apk = pathlib.Path(args.apk)
     if args.command == "validate-preflight":
         digest = inspect_apk(args.validator, apk)[0]
-        unsigned = unsigned_sha(apk)
+        entries = {}
+        unsigned = unsigned_sha(apk, entry_hashes=entries)
         print(f"{apk}: signed SHA256={digest}; unsigned content SHA256={unsigned}")
         kernel_layout(apk)
-        if unsigned != data["bazel_unsigned_sha256"]:
+        matches = unsigned == data["bazel_unsigned_sha256"]
+        if args.record is not None:
+            args.record.write_text(json.dumps({"sha256": digest, "unsigned_sha256": unsigned, "matches_preflight": matches,
+                                               "unsigned_entries": entries}, sort_keys=True) + "\n")
+        if not matches and not args.allow_content_change:
             fail("Bazel APK content differs from successful preflight")
+        if not matches:
+            print("Bazel APK content differs from successful preflight; recorded for the report")
         return
     if args.attempt < 1 or not math.isfinite(args.build_seconds) or args.build_seconds < 0:
         fail("attempt must be positive and build-seconds finite and nonnegative")
@@ -337,8 +369,11 @@ def main():
         fail("Bazel rows require a nonnegative remote hit count")
     if args.engine == "stock" and args.remote_hits is not None:
         fail("stock rows must not include remote hits")
+    if (args.engine == "bazel") != (args.variant is not None):
+        fail("Bazel rows, and only Bazel rows, name a flag variant")
     row = {
         "engine": args.engine,
+        "variant": args.variant,
         "repeat": args.repeat,
         "attempt": args.attempt,
         "app_sha": data["app_sha"],

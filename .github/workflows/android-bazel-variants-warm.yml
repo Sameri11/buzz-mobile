@@ -1,0 +1,467 @@
+name: Android warm Bazel flag variants
+
+# Unchanged warm x86_64 Buzz APK: stock and four Bazel flag variants on the same VM per block.
+
+on:
+  push:
+    branches: [buzz-android-bazel-variants]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  lock:
+    if: github.repository == 'Sameri11/buzz-mobile'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Require frozen benchmark inputs
+        run: python3 scripts/run-android-warm-benchmark.py check-inputs
+      - name: Read frozen revisions
+        id: inputs
+        run: jq -r '"app_sha=\(.app_sha)", "rules_sha=\(.rules_sha)"' .github/android-cold-benchmark-inputs.json >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: ${{ steps.inputs.outputs.rules_sha }}
+          path: app/.ci-rules
+          persist-credentials: false
+      # One lock serves every variant, so resolve with the default and the prebuilt-tool flags.
+      - name: Generate the Linux module lock
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mapfile -t prebuilt < <(python3 ../scripts/run-android-warm-benchmark.py variant-flags prebuilt-tools)
+          bazel_apk=(//android/app:buzz '--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a' -c fastbuild --@rules_flutter_core//flutter:mode=debug --disk_cache= --remote_cache= --noremote_accept_cached --noremote_upload_local_results)
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --nobuild --lockfile_mode=update
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" "${prebuilt[@]}" --nobuild --lockfile_mode=update
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app/MODULE.bazel.lock
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  seed-stock:
+    needs: lock
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Read frozen app revision
+        id: inputs
+        run: jq -r '"app_sha=\(.app_sha)"' .github/android-cold-benchmark-inputs.json >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"; ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Prepare stock dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
+          scripts/ci-hermit-retry.sh ./bin/just --version
+          scripts/ci-hermit-retry.sh ./bin/cmake --version
+      - name: Build and validate stock seed APK
+        working-directory: app
+        run: python3 ../scripts/run-android-single-abi.py --engine stock --stage seed --app . --output "$RUNNER_TEMP/seed-stock.json"
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          key: buzz-warm-${{ github.run_id }}-${{ github.run_attempt }}-stock-deps
+          path: |
+            ~/.cache/hermit/pkg
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: buzz-variant-seed-stock
+          path: ${{ runner.temp }}/seed-stock.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  seed-bazel:
+    needs: lock
+    name: seed-bazel-${{ matrix.keys }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        keys: [default, prebuilt-tools]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Read frozen revisions
+        id: inputs
+        run: jq -r '"app_sha=\(.app_sha)", "rules_sha=\(.rules_sha)"' .github/android-cold-benchmark-inputs.json >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/buzz-mobile
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: Sameri11/rules_flutter
+          ref: ${{ steps.inputs.outputs.rules_sha }}
+          path: app/.ci-rules
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
+          path: app
+      - name: Verify supplied Linux module lock
+        working-directory: app
+        run: test -s MODULE.bazel.lock
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install and pin Bazelisk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64 -o "$RUNNER_TEMP/bazelisk"
+          (cd "$RUNNER_TEMP" && echo 'e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76  bazelisk' | sha256sum --check)
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Provision matching Android tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?}}"
+          ndk=28.2.13676358
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Configure run-isolated remote cache
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+          KEYS: ${{ matrix.keys }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run-android-warm-benchmark.py write-remote-rc \
+            --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID-$KEYS" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
+      - name: Build and validate Bazel seed APK
+        env:
+          KEYS: ${{ matrix.keys }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"' EXIT
+          python3 scripts/run-android-single-abi.py --engine bazel --stage seed --variant "$KEYS" --app app \
+            --output "$RUNNER_TEMP/seed-bazel.json"
+      - name: Delete remote credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/remote-cache.bazelrc" "$RUNNER_TEMP/remote-scrubbing.textproto"
+      # The prebuilt protoc must be the same release as the protobuf module that would build it from source.
+      - name: Record prebuilt tool versions
+        if: matrix.keys == 'prebuilt-tools'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for tool in make m4 pkg-config; do echo "$tool: $(command -v "$tool") — $("$tool" --version | head -n1)"; done
+          base="$RUNNER_TEMP/protoc-check"
+          bazelisk --nosystem_rc --nohome_rc --output_base="$base" fetch --lockfile_mode=error \
+            --repo=@@protobuf+ --repo=@@protobuf++protoc+prebuilt_protoc.linux_x86_64
+          source_version=$(sed -n 's/^ *version = "\([^"]*\)".*/\1/p' "$base/external/protobuf+/MODULE.bazel" | head -n1)
+          protoc=$(find -L "$base/external/protobuf++protoc+prebuilt_protoc.linux_x86_64" -name protoc -type f | head -n1)
+          prebuilt_version=$("$protoc" --version)
+          echo "protobuf module $source_version; prebuilt $prebuilt_version"
+          test "$prebuilt_version" = "libprotoc $source_version"
+          bazelisk --nosystem_rc --nohome_rc --output_base="$base" shutdown
+          chmod -R u+w "$base" && rm -rf "$base"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: buzz-variant-seed-${{ matrix.keys }}
+          path: ${{ runner.temp }}/seed-bazel.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  block:
+    needs: [seed-stock, seed-bazel]
+    name: block-${{ matrix.block }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2, 3, 4, 5]
+    env:
+      BLOCK: ${{ matrix.block }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Freeze order and runner identity
+        id: plan
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          evidence="$RUNNER_TEMP/variant-block"
+          echo "EVIDENCE=$evidence" >> "$GITHUB_ENV"
+          python3 scripts/report-android-bazel-variants.py plan "$BLOCK" "$evidence" >> "$GITHUB_OUTPUT"
+      - name: Measure first workload
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: ${{ steps.plan.outputs.leg1 == 'stock' && 'stock' || 'bazel' }}
+          variant: ${{ steps.plan.outputs.leg1 == 'stock' && 'default' || steps.plan.outputs.leg1 }}
+          cache-scope: ${{ endsWith(steps.plan.outputs.leg1, 'prebuilt-tools') && 'prebuilt-tools' || 'default' }}
+          proof: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg1 }}.json
+          diagnostics: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg1 }}-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure second workload
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: ${{ steps.plan.outputs.leg2 == 'stock' && 'stock' || 'bazel' }}
+          variant: ${{ steps.plan.outputs.leg2 == 'stock' && 'default' || steps.plan.outputs.leg2 }}
+          cache-scope: ${{ endsWith(steps.plan.outputs.leg2, 'prebuilt-tools') && 'prebuilt-tools' || 'default' }}
+          proof: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg2 }}.json
+          diagnostics: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg2 }}-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure third workload
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: ${{ steps.plan.outputs.leg3 == 'stock' && 'stock' || 'bazel' }}
+          variant: ${{ steps.plan.outputs.leg3 == 'stock' && 'default' || steps.plan.outputs.leg3 }}
+          cache-scope: ${{ endsWith(steps.plan.outputs.leg3, 'prebuilt-tools') && 'prebuilt-tools' || 'default' }}
+          proof: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg3 }}.json
+          diagnostics: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg3 }}-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure fourth workload
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: ${{ steps.plan.outputs.leg4 == 'stock' && 'stock' || 'bazel' }}
+          variant: ${{ steps.plan.outputs.leg4 == 'stock' && 'default' || steps.plan.outputs.leg4 }}
+          cache-scope: ${{ endsWith(steps.plan.outputs.leg4, 'prebuilt-tools') && 'prebuilt-tools' || 'default' }}
+          proof: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg4 }}.json
+          diagnostics: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg4 }}-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Measure fifth workload
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: ${{ steps.plan.outputs.leg5 == 'stock' && 'stock' || 'bazel' }}
+          variant: ${{ steps.plan.outputs.leg5 == 'stock' && 'default' || steps.plan.outputs.leg5 }}
+          cache-scope: ${{ endsWith(steps.plan.outputs.leg5, 'prebuilt-tools') && 'prebuilt-tools' || 'default' }}
+          proof: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg5 }}.json
+          diagnostics: ${{ env.EVIDENCE }}/${{ steps.plan.outputs.leg5 }}-diagnostics.json
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: android-variant-block-${{ matrix.block }}
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 14
+
+  # Untimed attribution: every Bazel variant once with full traces and a compact execution log.
+  trace:
+    needs: seed-bazel
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Record runner
+        run: |
+          set -euo pipefail
+          echo "EVIDENCE=$RUNNER_TEMP/trace-evidence" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/trace-evidence"
+          echo "image=$ImageOS/$ImageVersion cpus=$(nproc)" | tee "$RUNNER_TEMP/trace-evidence/runner.txt"
+      - name: Trace default flags
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          variant: default
+          cache-scope: default
+          proof: ${{ env.EVIDENCE }}/default.json
+          diagnostics: ${{ env.EVIDENCE }}/default-diagnostics.json
+          trace-dir: ${{ env.EVIDENCE }}/default
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Trace jobs flag
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          variant: jobs
+          cache-scope: default
+          proof: ${{ env.EVIDENCE }}/jobs.json
+          diagnostics: ${{ env.EVIDENCE }}/jobs-diagnostics.json
+          trace-dir: ${{ env.EVIDENCE }}/jobs
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Trace prebuilt tools
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          variant: prebuilt-tools
+          cache-scope: prebuilt-tools
+          proof: ${{ env.EVIDENCE }}/prebuilt-tools.json
+          diagnostics: ${{ env.EVIDENCE }}/prebuilt-tools-diagnostics.json
+          trace-dir: ${{ env.EVIDENCE }}/prebuilt-tools
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      - name: Trace jobs flag with prebuilt tools
+        uses: ./.github/actions/matched-buzz-android
+        with:
+          engine: bazel
+          variant: jobs-prebuilt-tools
+          cache-scope: prebuilt-tools
+          proof: ${{ env.EVIDENCE }}/jobs-prebuilt-tools.json
+          diagnostics: ${{ env.EVIDENCE }}/jobs-prebuilt-tools-diagnostics.json
+          trace-dir: ${{ env.EVIDENCE }}/jobs-prebuilt-tools
+          cache-host: ${{ secrets.BAZEL_CACHE_HOST }}
+          cache-project: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          cache-token: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+      # Withhold any file that carries a credential value, publish the rest, then fail the job.
+      - name: Withhold files carrying credentials
+        id: scan
+        if: always()
+        env:
+          BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
+          BAZEL_CACHE_PROJECT_ID: ${{ secrets.BAZEL_CACHE_PROJECT_ID }}
+          BAZEL_CACHE_TOKEN_RW: ${{ secrets.BAZEL_CACHE_TOKEN_RW }}
+        run: |
+          python3 - <<'PY'
+          import gzip, os, pathlib, subprocess, sys
+          names = ("BAZEL_CACHE_HOST", "BAZEL_CACHE_PROJECT_ID", "BAZEL_CACHE_TOKEN_RW")
+          secrets = {name: os.environ[name].encode() for name in names}
+          if not all(secrets.values()):
+              sys.exit("credentials are unavailable for the scan")
+          root = pathlib.Path(os.environ["EVIDENCE"])
+          withheld = []
+          for path in sorted(root.rglob("*")):
+              if not path.is_file():
+                  continue
+              if path.suffix == ".gz":
+                  data = gzip.decompress(path.read_bytes())
+              elif path.suffix == ".zst":
+                  data = subprocess.run(["zstd", "-dc", str(path)], check=True, capture_output=True).stdout
+              else:
+                  data = path.read_bytes()
+              found = [name for name, secret in secrets.items() if secret in data]
+              print(f"{path.relative_to(root)}: {path.stat().st_size} bytes")
+              if found:
+                  withheld.append(f"{path.relative_to(root)} ({', '.join(found)})")
+                  path.unlink()
+          (root / "withheld.txt").write_text("".join(f"{row}\n" for row in withheld))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"withheld={len(withheld)}", file=output)
+          for row in withheld:
+              print(f"withheld {row}")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.scan.outcome == 'success'
+        with:
+          name: android-variant-trace
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Fail when files were withheld
+        if: always() && steps.scan.outputs.withheld != '0'
+        env:
+          WITHHELD: ${{ steps.scan.outputs.withheld }}
+        run: |
+          echo "withheld files: ${WITHHELD:-scan did not finish}" >&2
+          exit 1
+
+  summary:
+    needs: [seed-stock, seed-bazel, block]
+    if: always() && github.repository == 'Sameri11/buzz-mobile'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: buzz-variant-seed-*
+          path: ${{ runner.temp }}/seeds
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: android-variant-block-*
+          path: ${{ runner.temp }}/blocks
+      - name: Report warm variants
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/summary"
+          python3 scripts/report-android-bazel-variants.py warm --blocks "$RUNNER_TEMP/blocks" --seeds "$RUNNER_TEMP/seeds" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/summary/warm-variants.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: android-variant-summary
+          path: ${{ runner.temp }}/summary
+          if-no-files-found: warn
+          retention-days: 14

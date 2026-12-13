@@ -14,6 +14,14 @@ inputs:
     description: Absolute directory for the full Bazel profile, execution log and build metrics.
     required: false
     default: ''
+  variant:
+    description: Bazel flag variant (see run-android-warm-benchmark.py VARIANTS).
+    required: false
+    default: default
+  cache-scope:
+    description: Suffix that separates this leg's remote-cache key set from other variants in the run.
+    required: false
+    default: ''
   cache-host:
     description: Bazel remote-cache host.
     required: true
@@ -151,12 +159,13 @@ runs:
         BAZEL_CACHE_HOST: ${{ inputs.cache-host }}
         BAZEL_CACHE_PROJECT_ID: ${{ inputs.cache-project }}
         BAZEL_CACHE_TOKEN_RW: ${{ inputs.cache-token }}
+        CACHE_SCOPE: ${{ inputs.cache-scope }}
       run: |
         set -euo pipefail
         python3 scripts/run-android-warm-benchmark.py write-remote-rc \
           --output "$RUNNER_TEMP/remote-cache.bazelrc" --scrub "$RUNNER_TEMP/remote-scrubbing.textproto" \
-          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
-          --workflow-sha "$GITHUB_WORKFLOW_SHA"
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID${CACHE_SCOPE:+-$CACHE_SCOPE}" \
+          --attempt "$GITHUB_RUN_ATTEMPT" --workflow-sha "$GITHUB_WORKFLOW_SHA"
     - name: Build, validate, and collect diagnostics
       shell: bash
       env:
@@ -164,6 +173,7 @@ runs:
         PROOF: ${{ inputs.proof }}
         DIAGNOSTICS: ${{ inputs.diagnostics }}
         TRACE_DIR: ${{ inputs.trace-dir }}
+        VARIANT: ${{ inputs.variant }}
       run: |
         set -euo pipefail
         case "$ENGINE" in
@@ -172,6 +182,9 @@ runs:
           *) echo 'Unsupported engine' >&2; exit 2 ;;
         esac
         args=(--engine "$ENGINE" --stage warm --app "$app" --output "$PROOF" --diagnostics "$DIAGNOSTICS")
+        if [[ "$ENGINE" == bazel ]]; then
+          args+=(--variant "$VARIANT")
+        fi
         if [[ -n "$TRACE_DIR" ]]; then
           args+=(--trace-dir "$TRACE_DIR")
         fi
