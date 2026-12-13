@@ -178,6 +178,10 @@ def bazel_command(temp, *, seed=False, profile=None, output_base=None, repositor
                     f"--repo_contents_cache={repository_cache / 'contents'}"]
     if profile is not None:
         command.append(f"--profile={profile}")
+    # Present only where the workflow pre-placed GitHub release archives that github.com failed to serve.
+    distdir = temp / "github-release-assets"
+    if distdir.is_dir():
+        command.append(f"--distdir={distdir}")
     return [*command, *VARIANTS[variant]]
 
 

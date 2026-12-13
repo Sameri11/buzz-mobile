@@ -75,6 +75,11 @@ jobs:
           ref: ${{ steps.inputs.outputs.rules_sha }}
           path: app/.ci-rules
           persist-credentials: false
+      # github.com fails some anonymous release downloads (HTTP 618), so every Bazel job reads them from --distdir.
+      - name: Pre-place GitHub release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prefetch-github-release-assets.py --assets .github/android-github-release-assets.json --output "$RUNNER_TEMP/github-release-assets"
       # One lock serves every variant, so resolve with the default and the prebuilt-tool flags.
       - name: Generate the Linux module lock
         working-directory: app
@@ -82,8 +87,8 @@ jobs:
           set -euo pipefail
           mapfile -t prebuilt < <(python3 ../scripts/run-android-warm-benchmark.py variant-flags prebuilt-tools)
           bazel_apk=(//android/app:buzz '--android_platforms=@rules_android//:arm64-v8a,@rules_android//:x86_64,@rules_android//:armeabi-v7a' -c fastbuild --@rules_flutter_core//flutter:mode=debug --disk_cache= --remote_cache= --noremote_accept_cached --noremote_upload_local_results)
-          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --nobuild --lockfile_mode=update
-          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" "${prebuilt[@]}" --nobuild --lockfile_mode=update
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" --distdir="$RUNNER_TEMP/github-release-assets" --nobuild --lockfile_mode=update
+          bazelisk --nosystem_rc --nohome_rc build "${bazel_apk[@]}" "${prebuilt[@]}" --distdir="$RUNNER_TEMP/github-release-assets" --nobuild --lockfile_mode=update
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-warm-benchmark-linux-module-lock-${{ github.run_attempt }}
@@ -203,6 +208,10 @@ jobs:
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
           echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Pre-place GitHub release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prefetch-github-release-assets.py --assets .github/android-github-release-assets.json --output "$RUNNER_TEMP/github-release-assets"
       - name: Configure run-isolated remote cache
         env:
           BAZEL_CACHE_HOST: ${{ secrets.BAZEL_CACHE_HOST }}
@@ -317,6 +326,11 @@ jobs:
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' "ndk;$ndk"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
           echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Pre-place GitHub release archives
+        if: matrix.variant != 'stock'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prefetch-github-release-assets.py --assets .github/android-github-release-assets.json --output "$RUNNER_TEMP/github-release-assets"
       - name: Configure run-isolated remote cache
         if: matrix.variant != 'stock'
         env:

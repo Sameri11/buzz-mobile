@@ -1,0 +1,159 @@
+[
+  {
+    "url": "https://github.com/JetBrains/kotlin/releases/download/v2.4.0/kotlin-compiler-2.4.0.zip",
+    "sha256": "ba1b9e6eb6ddc3275079224f2e9ea4a2b02eef7d59ce2d38404f04b22613c20a"
+  },
+  {
+    "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-linux-x86_64.tar.gz",
+    "sha256": "0dc2e9a6860f06bf10bd8fadc03e35d9eeb4df46e33763a7e480e987758f385c"
+  },
+  {
+    "url": "https://github.com/abseil/abseil-cpp/releases/download/20250814.1/abseil-cpp-20250814.1.tar.gz",
+    "sha256": "1692f77d1739bacf3f94337188b78583cf09bab7e420d2dc6c5605a4f86785a1"
+  },
+  {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20251031/cpython-3.11.14+20251031-x86_64-unknown-linux-gnu-install_only.tar.gz",
+    "sha256": "60f0bd473d861cc45d3401d9914e47ccb9fa037f88a91879ed517a62042b8477"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/bazel-gazelle/releases/download/v0.47.0/bazel-gazelle-v0.47.0.tar.gz",
+    "sha256": "675114d8b433d0a9f54d81171833be96ebc4113115664b791e6f204d58e93446"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.2.0/bazel-lib-v3.2.0.tar.gz",
+    "sha256": "e733937de2f542436c5d3d618e22c638489b40dfd251284050357babe71103d7"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/bazel_features/releases/download/v1.47.1/bazel_features-v1.47.1.tar.gz",
+    "sha256": "6a727a78c0134b1b912c97c0937e1c956f35775934ae3e1f4af4156f8d5d1ff4"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/rules_foreign_cc/releases/download/0.16.0/rules_foreign_cc-0.16.0.tar.gz",
+    "sha256": "327b3fcacde97b9665424db2b6c37e6f8da59ecc783dc5b8683c69396f820a12"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/rules_go/releases/download/v0.59.0/rules_go-v0.59.0.zip",
+    "sha256": "68af54cb97fbdee5e5e8fe8d210d15a518f9d62abfd71620c3eaff3b26a5ff86"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/rules_jvm_external/releases/download/7.1/rules_jvm_external-7.1.tar.gz",
+    "sha256": "2561790f32c22975ad06858f3c40bfe972fc0ff9e7f28a094848bcf4d46e73c5",
+    "mirror": {
+      "repo": "Sameri11/buzz-mobile",
+      "ref": "bazel-distdir-assets",
+      "path": "rules_jvm_external-7.1.tar.gz"
+    }
+  },
+  {
+    "url": "https://github.com/bazel-contrib/rules_kotlin/releases/download/v2.4.0/rules_kotlin-v2.4.0.tar.gz",
+    "sha256": "51278cca853f1d485c2b26018446708ba7a322f5b15767c5fc67cacd3cc1e7c3"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/rules_python/releases/download/1.9.0/rules_python-1.9.0.tar.gz",
+    "sha256": "098ba13578e796c00c853a2161f382647f32eb9a77099e1c88bc5299333d0d6e"
+  },
+  {
+    "url": "https://github.com/bazel-contrib/supply-chain/releases/download/v0.0.7/supply-chain-v0.0.7.tar.gz",
+    "sha256": "8f27dc7393e3f3bdc793bdc4ba36d67a63c22cc9d38cc65d3204654974ea4563"
+  },
+  {
+    "url": "https://github.com/bazelbuild/apple_support/releases/download/1.24.5/apple_support.1.24.5.tar.gz",
+    "sha256": "1ae6fcf983cff3edab717636f91ad0efff2e5ba75607fdddddfd6ad0dbdfaf10"
+  },
+  {
+    "url": "https://github.com/bazelbuild/bazel-skylib/releases/download/1.9.2/bazel-skylib-1.9.2.tar.gz",
+    "sha256": "37cdfbc6faefea94f7b37760a305c98c08981116c2bc9e821e3b423221fad8c8"
+  },
+  {
+    "url": "https://github.com/bazelbuild/bazel-worker-api/releases/download/v0.0.11/bazel-worker-api-v0.0.11.tar.gz",
+    "sha256": "be4fab72014dc0bd92ead5146fe9ae9939bdcd262453699bb52b61e42f864e85"
+  },
+  {
+    "url": "https://github.com/bazelbuild/java_tools/releases/download/java_v18.1/java_tools-v18.1.zip",
+    "sha256": "27cab59ba5ff8ee7cf3071971fe2587a295daefe82531f27b4f061111276163d"
+  },
+  {
+    "url": "https://github.com/bazelbuild/java_tools/releases/download/java_v18.1/java_tools_linux-v18.1.zip",
+    "sha256": "e22cbb2600249576c6a0a02af3f78e26537a89b6be11ef3826c01f9019faaa61"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_android/releases/download/v0.7.3/rules_android-v0.7.3.tar.gz",
+    "sha256": "c4cd258d3761eff08ee044c0252179bb6ee8af8ab24f7dafb73b280eeda98243"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_android_ndk/releases/download/v0.1.5/rules_android_ndk-v0.1.5.tar.gz",
+    "sha256": "07e7a2777113bb3d0a432265d1c78cfaa140a5bc4c82be4c8cd988b34382ec90"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_cc/releases/download/0.2.18/rules_cc-0.2.18.tar.gz",
+    "sha256": "1de5b47721fce0af0dd453b3071228fdfc44bd18199826b3f0b03b423aae9f65"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_java/releases/download/9.3.0/rules_java-9.3.0.tar.gz",
+    "sha256": "6ef26d4f978e8b4cf5ce1d47532d70cb62cd18431227a1c8007c8f7843243c06"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_license/releases/download/1.0.0/rules_license-1.0.0.tar.gz",
+    "sha256": "26d4021f6898e23b82ef953078389dd49ac2b5618ac564ade4ef87cced147b38"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_pkg/releases/download/1.0.1/rules_pkg-1.0.1.tar.gz",
+    "sha256": "d20c951960ed77cb7b341c2a59488534e494d5ad1d30c4818c736d57772a9fef"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_proto/releases/download/7.1.0/rules_proto-7.1.0.tar.gz",
+    "sha256": "14a225870ab4e91869652cfd69ef2028277fc1dc4910d65d353b62d6e0ae21f4"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_shell/releases/download/v0.6.1/rules_shell-v0.6.1.tar.gz",
+    "sha256": "e6b87c89bd0b27039e3af2c5da01147452f240f75d505f5b6880874f31036307"
+  },
+  {
+    "url": "https://github.com/bazelbuild/rules_swift/releases/download/3.1.2/rules_swift.3.1.2.tar.gz",
+    "sha256": "5eff717c18bb513285b499add68f2331509cd4e411ff085e96a86b3342c1e5aa"
+  },
+  {
+    "url": "https://github.com/bazelbuild/stardoc/releases/download/0.7.2/stardoc-0.7.2.tar.gz",
+    "sha256": "0e1ed4a98f26e718776bd64d053d02bb34d98572ccd03d6ba355112a1205706b"
+  },
+  {
+    "url": "https://github.com/google/ksp/releases/download/2.3.9/artifacts.zip",
+    "sha256": "7f462f48a966051e733df463938c35d6da1c3c7191cc889fe5e3b04c7d91b5ab"
+  },
+  {
+    "url": "https://github.com/jvolkman/toml.bzl/releases/download/v0.3.0/toml.bzl-v0.3.0.tar.gz",
+    "sha256": "c0642d5bb9d22f8e9fc7b6a7b1489d9634e253835f01cae8163e8fa8ed007014"
+  },
+  {
+    "url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+    "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+  },
+  {
+    "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip",
+    "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6"
+  },
+  {
+    "url": "https://github.com/nlohmann/json/releases/download/v3.12.0/include.zip",
+    "sha256": "b8cb0ef2dd7f57f18933997c9934bb1fa962594f701cd5a8d3c2c80541559372"
+  },
+  {
+    "url": "https://github.com/periareon/rules_cc_autoconf/releases/download/0.24.0/rules_cc_autoconf-0.24.0.tar.gz",
+    "sha256": "6db4d1ccb4165151816402c73fdc1b88869cdfec1bfef1557088cf6368b046a4"
+  },
+  {
+    "url": "https://github.com/pkgconf/pkgconf/releases/download/pkgconf-3.0.7/pkgconf-3.0.7.tar.gz",
+    "sha256": "028889796fd6d556e019d35b8e8d68d321cbb5cf9827d3ea7653625629641345"
+  },
+  {
+    "url": "https://github.com/protocolbuffers/protobuf/releases/download/v33.4/protobuf-33.4.bazel.tar.gz",
+    "sha256": "687e98a471973b5c5fd711750c40b8b82c0ade33f649db65e00b290f29345a2b"
+  },
+  {
+    "url": "https://github.com/protocolbuffers/protobuf/releases/download/v33.4/protoc-33.4-linux-x86_64.zip",
+    "sha256": "c0040ea9aef08fdeb2c74ca609b18d5fdbfc44ea0042fcfbfb38860d35f7dd66"
+  },
+  {
+    "url": "https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.1/libsqlite3.x64.android.so",
+    "sha256": "ff28e78c5b790b3eafc15ceface32c3f5626ef80f622a726c60b0b802825699a"
+  }
+]
