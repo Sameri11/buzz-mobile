@@ -10,6 +10,7 @@ import pathlib
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -223,6 +224,8 @@ def run_bazel(command, *, cwd=None, log_path=None):
     statuses = ("UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAVAILABLE")
     issues = ", ".join(status for status in statuses if status in log)
     if result.returncode:
+        # The job log masks secrets; the tail is the only record of why the build failed.
+        print("".join(log.splitlines(keepends=True)[-80:]), file=sys.stderr)
         fail(f"Bazel failed with exit {result.returncode}; cache status: {issues or 'not reported'}.")
     if issues:
         fail(f"Bazel reported a cache RPC failure: {issues}.")

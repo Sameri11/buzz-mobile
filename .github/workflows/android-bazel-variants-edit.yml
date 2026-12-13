@@ -4,7 +4,7 @@ name: Android Dart-edit Bazel flag variants
 
 on:
   push:
-    branches: [buzz-android-bazel-variants]
+    branches: [buzz-android-bazel-variants-edit]
 
 permissions:
   contents: read
